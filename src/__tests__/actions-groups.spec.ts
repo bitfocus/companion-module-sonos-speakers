@@ -134,6 +134,40 @@ describe('grouping actions', () => {
 			expect(a.SetRelativeGroupVolume).toHaveBeenCalledWith(-5)
 		})
 
+		describe('fades in progress', () => {
+			/** A group of two speakers and a third on its own, with a record of which speakers had their fade cancelled */
+			const setup = (): { ctx: ReturnType<typeof fakeContext>; cancelled: () => string[] } => {
+				const coordinator = groupDevice('A', 'Kitchen')
+				const member = groupDevice('B', 'Office')
+				const alone = groupDevice('C', 'Garage')
+				member.Coordinator = coordinator
+				const ctx = fakeContext([coordinator, member, alone])
+				const cancel = vi.spyOn(ctx.fader, 'cancel')
+				return {
+					ctx,
+					cancelled: () => cancel.mock.calls.map(([device]) => (device as unknown as FakeDevice).Uuid).sort(),
+				}
+			}
+
+			it('are stopped for every speaker in the group when the group volume is set', async () => {
+				const { ctx, cancelled } = setup()
+				await runAction(ctx, ActionId.GroupVolume, { device: 'B', volume: 30 })
+				expect(cancelled()).toEqual(['A', 'B'])
+			})
+
+			it('are stopped for every speaker in the group when the group volume is adjusted', async () => {
+				const { ctx, cancelled } = setup()
+				await runAction(ctx, ActionId.GroupVolumeDelta, { device: 'A', delta: 5 })
+				expect(cancelled()).toEqual(['A', 'B'])
+			})
+
+			it('are left alone for speakers in other groups', async () => {
+				const { ctx, cancelled } = setup()
+				await runAction(ctx, ActionId.GroupVolume, { device: 'C', volume: 30 })
+				expect(cancelled()).toEqual(['C'])
+			})
+		})
+
 		it('mutes and unmutes the group, and toggles from the current state', async () => {
 			const a = groupDevice('A', 'Kitchen')
 			const ctx = fakeContext([a])

@@ -146,6 +146,16 @@ describe('EQ actions', () => {
 		})
 	})
 
+	it('stops a fade in progress on the speaker which is ramped, as the fade would overwrite the ramp', async () => {
+		const device = eqDevice()
+		const ctx = fakeContext([device])
+		const cancel = vi.spyOn(ctx.fader, 'cancel')
+
+		await runAction(ctx, ActionId.RampVolume, { device: 'A', volume: 10 })
+		expect(cancel).toHaveBeenCalledOnce()
+		expect((cancel.mock.calls[0][0] as unknown as { Uuid: string }).Uuid).toBe('A')
+	})
+
 	it("ramps the volume with the speaker's own sleep timer ramp", async () => {
 		const device = eqDevice()
 		await run(device, ActionId.RampVolume, { volume: 10 })

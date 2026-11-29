@@ -2,8 +2,14 @@ import type { SonosDevice } from '@svrooij/sonos'
 import { ActionId } from './action-ids.js'
 import { OnOffTogglePicker, failed, getDevice, getOptInt, resolveOnOffToggle } from './action-utils.js'
 import { DevicePicker, VolumePicker } from './choices.js'
+import { getGroupMembers } from './device-state.js'
 import type { SonosContext } from './sonos-context.js'
 import type { ActionDefs } from './types.js'
+
+/** A group volume change moves the volume of every speaker in the group, so a fade on any of them would undo it */
+function stopFades(ctx: SonosContext, device: SonosDevice): void {
+	for (const member of getGroupMembers(ctx.manager, device)) ctx.fader.cancel(member)
+}
 
 /** Make `device` join the group which `target` is in */
 async function joinGroupOf(device: SonosDevice, target: SonosDevice): Promise<void> {
@@ -88,12 +94,13 @@ export function GetGroupActions(
 			description: 'Set the volume of the whole group the speaker is in. Individual volumes are scaled proportionally.',
 			options: [DevicePicker(devices), VolumePicker()],
 			callback: async (action) => {
-				await getDevice(ctx, action)
-					?.Coordinator.GroupRenderingControlService.SetGroupVolume({
-						InstanceID: 0,
-						DesiredVolume: getOptInt(action, 'volume'),
-					})
-					.catch(failed('Set group volume'))
+				const device = getDevice(ctx, action)
+				if (!device) return
+				stopFades(ctx, device)
+				await device.Coordinator.GroupRenderingControlService.SetGroupVolume({
+					InstanceID: 0,
+					DesiredVolume: getOptInt(action, 'volume'),
+				}).catch(failed('Set group volume'))
 			},
 		},
 		[ActionId.GroupVolumeDelta]: {
@@ -103,9 +110,10 @@ export function GetGroupActions(
 				{ type: 'number', label: 'Delta', id: 'delta', default: 1, min: -100, max: 100 },
 			],
 			callback: async (action) => {
-				await getDevice(ctx, action)
-					?.SetRelativeGroupVolume(getOptInt(action, 'delta'))
-					.catch(failed('Adjust group volume'))
+				const device = getDevice(ctx, action)
+				if (!device) return
+				stopFades(ctx, device)
+				await device.SetRelativeGroupVolume(getOptInt(action, 'delta')).catch(failed('Adjust group volume'))
 			},
 		},
 		[ActionId.GroupMute]: {

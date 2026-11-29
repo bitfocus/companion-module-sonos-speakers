@@ -194,16 +194,18 @@ export function GetEqActions(
 				{ type: 'number', label: 'Target volume', id: 'volume', default: 0, min: 0, max: 100, asInteger: true },
 			],
 			callback: async (action) => {
-				await getDevice(ctx, action)
-					?.RenderingControlService.RampToVolume({
-						InstanceID: 0,
-						Channel: 'Master',
-						RampType: 'SLEEP_TIMER_RAMP_TYPE',
-						DesiredVolume: getOptInt(action, 'volume'),
-						ResetVolumeAfter: false,
-						ProgramURI: '',
-					})
-					.catch(failed('Ramp volume'))
+				const device = getDevice(ctx, action)
+				if (!device) return
+				// A fade which is still running would carry on and overwrite the ramp
+				ctx.fader.cancel(device)
+				await device.RenderingControlService.RampToVolume({
+					InstanceID: 0,
+					Channel: 'Master',
+					RampType: 'SLEEP_TIMER_RAMP_TYPE',
+					DesiredVolume: getOptInt(action, 'volume'),
+					ResetVolumeAfter: false,
+					ProgramURI: '',
+				}).catch(failed('Ramp volume'))
 			},
 		},
 	}
