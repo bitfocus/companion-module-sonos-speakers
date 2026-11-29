@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InstanceStatus } from '@companion-module/base'
 import { SonosEvents } from '@svrooij/sonos'
 import type { DeviceConfig } from '../config.js'
+import { VolumeFader } from '../volume-fade.js'
 import { fakeDevice, withMocks } from './helpers.js'
 
 // Stand-ins for the Sonos library's network parts. The test decides which speakers "exist" and what connecting does.
@@ -341,6 +342,15 @@ describe('speaker updates', () => {
 
 		device.Events.emit(event)
 		expect(module.call('checkFeedbacks')).toHaveBeenCalledWith(feedbacks)
+	})
+
+	it('tells the fader about a volume which a speaker reports, so a fade can give way to a manual change', async () => {
+		const noteVolume = vi.spyOn(VolumeFader.prototype, 'noteVolume')
+		const device = sonosDevice('A', 'Kitchen')
+		await start([device])
+
+		device.Events.emit(SonosEvents.Volume, 33)
+		expect(noteVolume).toHaveBeenCalledWith(device, 33)
 	})
 
 	it('updates the variables when a speaker reports a new volume', async () => {

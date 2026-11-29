@@ -294,3 +294,88 @@ describe('VolumeFader', () => {
 		})
 	})
 })
+
+describe('a volume change made by something else', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
+	/** A fade from 50 down to 0 over 10 seconds, which has sent its first three steps */
+	async function fadeUnderway() {
+		const device = fakeDevice('A', 'Kitchen', 50)
+		const fader = new VolumeFader()
+		const done = fader.fade(asDevice(device), 0, 10)
+		await vi.advanceTimersByTimeAsync(600)
+		expect(device.SetVolume.mock.calls.map(([v]) => v)).toEqual([49, 48, 47])
+		return { device, fader, done }
+	}
+
+	it('stops the fade, so it does not overwrite the change', async () => {
+		const { device, fader, done } = await fadeUnderway()
+
+		// Someone moves the volume to 33 in the Sonos app
+		fader.noteVolume(asDevice(device), 33)
+		await vi.advanceTimersByTimeAsync(10_000)
+		await done
+
+		expect(device.SetVolume).toHaveBeenCalledTimes(3)
+	})
+
+	it.each([
+		['one of its own steps', 48],
+		['its latest step', 47],
+		['the volume it started from', 50],
+	])('is not mistaken for %s coming back as an update from the speaker', async (_name, volume) => {
+		const { device, fader, done } = await fadeUnderway()
+
+		fader.noteVolume(asDevice(device), volume)
+		await vi.advanceTimersByTimeAsync(10_000)
+		await done
+
+		expect(device.SetVolume).toHaveBeenLastCalledWith(0)
+	})
+
+	it('leaves the fade of another speaker alone', async () => {
+		const { fader, done, device } = await fadeUnderway()
+		const other = fakeDevice('B', 'Office', 50)
+
+		fader.noteVolume(asDevice(other), 33)
+		await vi.advanceTimersByTimeAsync(10_000)
+		await done
+		expect(device.SetVolume).toHaveBeenLastCalledWith(0)
+	})
+
+	it('does nothing when there is no fade', () => {
+		const fader = new VolumeFader()
+		expect(() => fader.noteVolume(asDevice(fakeDevice('A')), 33)).not.toThrow()
+	})
+
+	it('is ignored while the fade is still reading where to start from', async () => {
+		const device = fakeDevice('A', 'Kitchen', 50)
+		let finishRead: (value: { CurrentVolume: number }) => void = () => {}
+		device.RenderingControlService.GetVolume.mockReturnValueOnce(new Promise((resolve) => (finishRead = resolve)))
+		const fader = new VolumeFader()
+		const done = fader.fade(asDevice(device), 40, 1)
+
+		fader.noteVolume(asDevice(device), 33)
+		finishRead({ CurrentVolume: 50 })
+		await vi.advanceTimersByTimeAsync(1000)
+		await done
+
+		expect(device.SetVolume).toHaveBeenLastCalledWith(40)
+	})
+
+	it('lets a new fade start afterwards', async () => {
+		const { device, fader, done } = await fadeUnderway()
+		fader.noteVolume(asDevice(device), 33)
+		await done
+
+		const again = fader.fade(asDevice(device), 90, 1)
+		await vi.advanceTimersByTimeAsync(1000)
+		await again
+		expect(device.SetVolume).toHaveBeenLastCalledWith(90)
+	})
+})

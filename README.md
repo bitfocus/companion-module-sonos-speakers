@@ -18,7 +18,7 @@ Run the tests with `yarn test`, or `yarn test:watch` to re-run them while develo
 
 ### v2.1.0
 
-- Volume fade: Set Volume and Adjust Volume have a new **Fade time (seconds)** option, so the volume changes gradually over the time you choose. Leave it at 0 for the previous instant change, which is also what existing buttons keep doing. Starting another volume change on the same speaker stops a fade in progress. Speakers with a fixed volume (such as a Sonos Port) say so instead of trying to fade
+- Volume fade: Set Volume and Adjust Volume have a new **Fade time (seconds)** option, so the volume changes gradually over the time you choose. Leave it at 0 for the previous instant change, which is also what existing buttons keep doing. Starting another volume change on the same speaker stops a fade in progress, and so does a change made in the Sonos app or on the speaker, as long as the speaker's updates reach Companion. Speakers with a fixed volume (such as a Sonos Port) say so instead of trying to fade
 - New **Create presets and variables for** setting. Choose a single speaker to only get its presets and variables, or leave it on All speakers. Actions can still target every speaker, so grouping keeps working. The list of speakers is filled in once the module has connected, so save the settings and reopen them to choose
 - Album art on buttons: a new **Device album art** feedback shows the cover of what a speaker is playing as the button's picture, and each speaker has a new **Now playing** preset which uses it and toggles play/pause. Covers are downloaded once, scaled to the button and kept for a while. Only PNG and JPEG covers are shown
 - Fix Load Stream URI taking a grouped speaker out of its group. The stream is now loaded on the group's coordinator

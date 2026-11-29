@@ -36,13 +36,34 @@ async function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * Sonos has no volume fade with a chosen duration (its own ramp runs at a speed the speaker decides),
  * so the volume is stepped from here. Only one fade runs per speaker: starting another volume change cancels it.
  */
+/** A fade which is under way */
+interface RunningFade {
+	controller: AbortController
+	/**
+	 * The volumes the speaker is expected to report while the fade runs: the one it started from and every step
+	 * sent so far. Not known until the starting volume has been read.
+	 */
+	expected: Set<number> | undefined
+}
+
 export class VolumeFader {
-	private readonly active = new Map<string, AbortController>()
+	private readonly active = new Map<string, RunningFade>()
 
 	/** Stop the fade of a speaker, leaving the volume where it got to */
 	public cancel(device: SonosDevice): void {
-		this.active.get(device.Uuid)?.abort()
+		this.active.get(device.Uuid)?.controller.abort()
 		this.active.delete(device.Uuid)
+	}
+
+	/**
+	 * Tell the fader about a volume which a speaker has reported. A volume which the fade did not send means
+	 * something else changed it, such as the Sonos app, so the fade stops instead of overwriting that change.
+	 * A change to one of the volumes the fade sent cannot be told apart from the speaker reporting the fade itself.
+	 */
+	public noteVolume(device: SonosDevice, volume: number): void {
+		const fade = this.active.get(device.Uuid)
+		if (!fade?.expected || fade.expected.has(volume)) return
+		this.cancel(device)
 	}
 
 	/** Set the volume straight away, cancelling a fade in progress */
@@ -77,8 +98,9 @@ export class VolumeFader {
 	 */
 	private async ramp(device: SonosDevice, seconds: number, targetFor: (current: number) => number): Promise<void> {
 		this.cancel(device)
-		const controller = new AbortController()
-		this.active.set(device.Uuid, controller)
+		const fade: RunningFade = { controller: new AbortController(), expected: undefined }
+		const { signal } = fade.controller
+		this.active.set(device.Uuid, fade)
 		try {
 			const rendering = device.RenderingControlService
 			const [reading, fixed] = await Promise.all([
@@ -89,21 +111,25 @@ export class VolumeFader {
 					() => false,
 				),
 			])
-			if (controller.signal.aborted) return
+			if (signal.aborted) return
 			if (fixed) throw new Error(`${device.Name} has a fixed volume, so its volume cannot be changed`)
 
 			const start = reading.CurrentVolume
+			const expected = new Set([start])
+			fade.expected = expected
 
 			const { volumes, intervalMs } = planFade(start, targetFor(start), seconds * 1000)
 			const startedAt = Date.now()
 			for (const [i, volume] of volumes.entries()) {
 				// Schedule against the start time, so the time taken to send each step does not stretch the fade
-				await sleep(startedAt + (i + 1) * intervalMs - Date.now(), controller.signal)
-				if (controller.signal.aborted) return
+				await sleep(startedAt + (i + 1) * intervalMs - Date.now(), signal)
+				if (signal.aborted) return
+				// Noted before it is sent, as the speaker can report it before the request has finished
+				expected.add(volume)
 				await device.SetVolume(volume)
 			}
 		} finally {
-			if (this.active.get(device.Uuid) === controller) this.active.delete(device.Uuid)
+			if (this.active.get(device.Uuid) === fade) this.active.delete(device.Uuid)
 		}
 	}
 }

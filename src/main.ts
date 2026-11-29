@@ -301,7 +301,9 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 			refresh()
 			this.checkFeedbacks(FeedbackId.Repeat, FeedbackId.Shuffle)
 		})
-		device.Events.on(SonosEvents.Volume, () => {
+		device.Events.on(SonosEvents.Volume, (volume: number) => {
+			// A volume which a fade did not send was changed by something else, which the fade should give way to
+			this.context?.fader.noteVolume(device, volume)
 			onRendering()
 			this.checkFeedbacks(FeedbackId.Volume)
 			refresh()
