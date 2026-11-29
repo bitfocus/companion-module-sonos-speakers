@@ -28,8 +28,8 @@ export type ActionsSchema = {
 
 	// Volume
 	mute: { options: Device & { muted: 'toggle' | 'mute' | 'unmute' } }
-	volume: { options: Device & { volume: number } }
-	volume_delta: { options: Device & { delta: number } }
+	volume: { options: Device & { volume: number; fade?: number } }
+	volume_delta: { options: Device & { delta: number; fade?: number } }
 	ramp_volume: { options: Device & { volume: number } }
 	group_volume: { options: Device & { volume: number } }
 	group_volume_delta: { options: Device & { delta: number } }
@@ -75,6 +75,7 @@ export type FeedbacksSchema = {
 	shuffle: { type: 'boolean'; options: Device }
 	grouped: { type: 'boolean'; options: Device }
 	coordinator: { type: 'boolean'; options: Device }
+	album_art: { type: 'advanced'; options: Device }
 }
 
 /** Variables are created for every speaker, with its uuid in the id */

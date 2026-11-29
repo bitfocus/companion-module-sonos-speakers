@@ -30,6 +30,20 @@ export function getOptInt<O extends CompanionOptionValues>(
 	return Math.round(val)
 }
 
+/** A time in seconds from an optional number option. Missing (eg on actions saved before the option existed) means 0. */
+export function getOptSeconds<O extends CompanionOptionValues>(
+	action: CompanionActionEvent<O>,
+	key: keyof O & string,
+): number {
+	const raw = action.options[key]
+	if (raw === undefined || raw === null || raw === '') return 0
+	const val = Number(raw)
+	if (isNaN(val) || val < 0) {
+		throw new Error(`Invalid option '${key}'`)
+	}
+	return val
+}
+
 export function getOptString<O extends CompanionOptionValues>(
 	action: CompanionActionEvent<O>,
 	key: keyof O & string,

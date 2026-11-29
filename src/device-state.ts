@@ -136,6 +136,11 @@ export class DeviceStateStore {
 	}
 }
 
+/** The speakers to create presets and variables for: just the one with the uuid `only`, or all of them */
+export function selectDevices(manager: SonosManager, only: string | undefined): SonosDevice[] {
+	return only ? manager.Devices.filter((d) => d.Uuid === only) : manager.Devices
+}
+
 /** All the speakers which are in the same group as the device (including the device itself) */
 export function getGroupMembers(manager: SonosManager, device: SonosDevice): SonosDevice[] {
 	const coordinatorUuid = device.Coordinator.Uuid

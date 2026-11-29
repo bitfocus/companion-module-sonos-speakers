@@ -32,6 +32,17 @@ export function DevicePicker<TId extends string = 'device'>(
 	}
 }
 
+export function FadePicker(): CompanionInputFieldNumber<'fade'> {
+	return {
+		type: 'number',
+		label: 'Fade time (seconds, 0 for instant)',
+		id: 'fade',
+		default: 0,
+		min: 0,
+		max: 3600,
+	}
+}
+
 export function VolumePicker(): CompanionInputFieldNumber<'volume'> {
 	return {
 		type: 'number',

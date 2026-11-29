@@ -1,5 +1,6 @@
 import type { SonosDevice } from '@svrooij/sonos'
 import { ActionId, PlayPauseToggle } from './actions.js'
+import { selectDevices } from './device-state.js'
 import { FeedbackId, VolumeComparitor } from './feedback.js'
 import {
 	combineRgb,
@@ -51,6 +52,32 @@ function VolumeDelta(device: SonosDevice, delta: number): Preset {
 	)
 }
 
+/** A button which toggles playback and shows the album art of what is playing, with the speaker's name over it */
+function nowPlaying(device: SonosDevice): Preset {
+	const { Name: name, Uuid: uuid } = device
+	const button_ = button(
+		`${name} Now playing`,
+		name,
+		ActionId.PlayPause,
+		{ device: uuid, mode: PlayPauseToggle.Toggle },
+		[
+			{ feedbackId: FeedbackId.AlbumArt, options: { device: uuid } },
+			// Only the text changes, so the art stays visible
+			{
+				feedbackId: FeedbackId.Paused,
+				style: { text: `${name}\\nPAUSED`, color: combineRgb(255, 255, 0) },
+				options: { device: uuid },
+			},
+			{
+				feedbackId: FeedbackId.Stopped,
+				style: { text: `${name}\\nSTOPPED`, color: combineRgb(255, 80, 80) },
+				options: { device: uuid },
+			},
+		],
+	)
+	return { ...button_, style: { ...button_.style, size: '14', alignment: 'center:top' } }
+}
+
 function activeStyle(): { bgcolor: number; color: number } {
 	return { bgcolor: combineRgb(0, 255, 0), color: BLACK }
 }
@@ -68,12 +95,15 @@ export function GetPresetsList(ctx: SonosContext): Presets {
 	const presets: CompanionPresetDefinitions<ModuleTypes> = {}
 	const sections: CompanionPresetSection<ModuleTypes>[] = []
 
-	ctx.manager.Devices.forEach((device) => {
+	const shownDevices = selectDevices(ctx.manager, ctx.controlOnly)
+
+	shownDevices.forEach((device) => {
 		const id = (name: string): string => `${name}_${device.Uuid}`
 		const uuid = device.Uuid
 		const name = device.Name
 
 		// Playback
+		presets[id('now_playing')] = nowPlaying(device)
 		presets[id('play_pause')] = button(
 			`${name} Play/Pause`,
 			`${name} P/P`,
@@ -179,7 +209,7 @@ export function GetPresetsList(ctx: SonosContext): Presets {
 					id: id('playback'),
 					type: 'simple',
 					name: 'Playback',
-					presets: ['play_pause', 'stop', 'next', 'previous', 'repeat', 'shuffle', 'sleep_30'].map(id),
+					presets: ['now_playing', 'play_pause', 'stop', 'next', 'previous', 'repeat', 'shuffle', 'sleep_30'].map(id),
 				},
 				{
 					id: id('volume'),
@@ -198,7 +228,7 @@ export function GetPresetsList(ctx: SonosContext): Presets {
 	})
 
 	// Favourites and radio stations are shown for the first speaker, the speaker can be changed after adding the button
-	const firstDevice = ctx.manager.Devices[0]
+	const firstDevice = shownDevices[0]
 	if (firstDevice) {
 		const favouriteIds: string[] = []
 		ctx.favourites.forEach((item, i) => {

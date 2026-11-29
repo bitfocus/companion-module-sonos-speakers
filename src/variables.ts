@@ -1,16 +1,17 @@
 import type { SonosManager } from '@svrooij/sonos'
 import type { CompanionVariableDefinitions, InstanceBase } from '@companion-module/base'
-import { getGroupMembers, type DeviceStateStore } from './device-state.js'
+import { getGroupMembers, selectDevices, type DeviceStateStore } from './device-state.js'
 import type { ModuleTypes, VariablesSchema } from './types.js'
 
 export function updateVariables(
 	instance: InstanceBase<ModuleTypes>,
 	manager: SonosManager,
 	state: DeviceStateStore,
+	only?: string,
 ): void {
 	const newValues: Partial<VariablesSchema> = {}
 
-	manager.Devices.forEach((dev) => {
+	selectDevices(manager, only).forEach((dev) => {
 		const track = state.track(dev)
 		const prefix: `device.${string}` = `device.${dev.Uuid}`
 
@@ -45,10 +46,11 @@ export function InitVariables(
 	instance: InstanceBase<ModuleTypes>,
 	manager: SonosManager,
 	state: DeviceStateStore,
+	only?: string,
 ): void {
 	const variables: CompanionVariableDefinitions<VariablesSchema> = {}
 
-	manager.Devices.forEach((dev) => {
+	selectDevices(manager, only).forEach((dev) => {
 		const prefix: `device.${string}` = `device.${dev.Uuid}`
 		variables[`${prefix}.name`] = { name: `Device name (${dev.Name})` }
 		variables[`${prefix}.group`] = { name: `Device group (${dev.Name})` }
@@ -71,5 +73,5 @@ export function InitVariables(
 	})
 
 	instance.setVariableDefinitions(variables)
-	updateVariables(instance, manager, state)
+	updateVariables(instance, manager, state, only)
 }
