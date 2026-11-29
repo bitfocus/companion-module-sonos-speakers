@@ -1,10 +1,6 @@
+import { downloadImage, isAllowedArtAddress } from './art-download.js'
 import { MAX_CACHED_SIDE, decodeImage, scaleToCover, shrinkToFit, type RawImage } from './image.js'
 
-/** The largest album art which is downloaded */
-export const MAX_ART_BYTES = 5 * 1024 * 1024
-/** How many times a download may be sent on to another address */
-export const MAX_REDIRECTS = 3
-const DOWNLOAD_TIMEOUT_MS = 5000
 const DEFAULT_MAX_IMAGES = 16
 const DEFAULT_MAX_CONCURRENT = 2
 const DEFAULT_RETRY_AFTER_MS = 30_000
@@ -12,102 +8,6 @@ const DEFAULT_RETRY_AFTER_MS = 30_000
 const MAX_FAILURES = 64
 
 export type DownloadImage = (url: string) => Promise<Buffer>
-
-const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/
-
-function isPrivateIPv4(host: string): boolean {
-	const [a, b] = host.split('.').map(Number)
-	return (
-		a === 0 ||
-		a === 10 ||
-		a === 127 ||
-		(a === 100 && b >= 64 && b <= 127) ||
-		(a === 169 && b === 254) ||
-		(a === 172 && b >= 16 && b <= 31) ||
-		(a === 192 && b === 168) ||
-		a >= 224
-	)
-}
-
-/**
- * Whether album art may be fetched from an address.
- *
- * Covers come from the details of the track, which a streaming service decides, so an address could point
- * anywhere. Web addresses of the speakers and of public hosts are fine, but not this computer or other
- * machines on the local network. Addresses are normalised by the URL parser, so `127.1` is seen as 127.0.0.1.
- * Host names are not looked up, so a name which a hostile service points at a private address is not caught.
- */
-export function isAllowedArtAddress(address: string, trustedHosts: readonly string[] = []): boolean {
-	let url: URL
-	try {
-		url = new URL(address)
-	} catch {
-		return false
-	}
-	if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
-
-	const host = url.hostname.toLowerCase()
-	if (trustedHosts.some((trusted) => trusted.toLowerCase() === host)) return true
-	if (host === 'localhost' || host.endsWith('.localhost')) return false
-	// IPv6 addresses are written in brackets, and are not worth working out the private ranges of
-	if (host.startsWith('[')) return false
-	if (IPV4.test(host)) return !isPrivateIPv4(host)
-	return true
-}
-
-/** Read a response, giving up as soon as it is more than the largest album art, instead of reading all of it */
-async function readLimited(response: Response): Promise<Buffer> {
-	if (Number(response.headers.get('content-length')) > MAX_ART_BYTES) {
-		await response.body?.cancel()
-		throw new Error('Album art is too large')
-	}
-
-	const reader = response.body?.getReader()
-	if (!reader) return Buffer.alloc(0)
-
-	const chunks: Uint8Array[] = []
-	let total = 0
-	for (;;) {
-		const { done, value } = await reader.read()
-		if (done) return Buffer.concat(chunks)
-
-		total += value.length
-		if (total > MAX_ART_BYTES) {
-			await reader.cancel()
-			throw new Error('Album art is too large')
-		}
-		chunks.push(value)
-	}
-}
-
-/**
- * Download an image, giving up if it takes too long or is too big.
- * Redirects are followed one at a time, so every address is checked with `isAllowed` before it is fetched.
- */
-export async function downloadImage(
-	url: string,
-	isAllowed: (address: string) => boolean = () => true,
-): Promise<Buffer> {
-	const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)
-	let address = url
-
-	for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
-		if (!isAllowed(address)) throw new Error('Album art address is not allowed')
-
-		const response = await fetch(address, { redirect: 'manual', signal })
-		if (response.status >= 300 && response.status < 400) {
-			await response.body?.cancel()
-			const location = response.headers.get('location')
-			if (!location) throw new Error('Album art redirect has no address')
-			address = new URL(location, address).toString()
-			continue
-		}
-
-		if (!response.ok) throw new Error(`Album art request failed with status ${response.status}`)
-		return readLimited(response)
-	}
-	throw new Error('Album art has too many redirects')
-}
 
 interface CachedArt {
 	image: RawImage
@@ -152,8 +52,7 @@ export class AlbumArtService {
 		this.trustedHosts = options.trustedHosts ?? ((): string[] => [])
 		this.log = options.log ?? ((): void => {})
 		this.download =
-			download ??
-			(async (url): Promise<Buffer> => downloadImage(url, (next) => isAllowedArtAddress(next, this.trustedHosts())))
+			download ?? (async (url): Promise<Buffer> => downloadImage(url, { trustedHosts: this.trustedHosts }))
 	}
 
 	/**
