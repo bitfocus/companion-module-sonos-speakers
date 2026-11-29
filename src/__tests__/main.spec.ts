@@ -302,6 +302,46 @@ describe('changing the settings', () => {
 	})
 })
 
+describe('a volume fade which is under way', () => {
+	/** Start a fade down from 40 on a connected module, with the time controlled by the test, and let it send some steps */
+	async function startFade() {
+		const device = sonosDevice('A', 'Kitchen', 40)
+		const module = await start([device])
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+		const actions = lastArg(module.call('setActionDefinitions')) as Record<
+			string,
+			{ callback: (event: unknown, context: unknown) => Promise<void> }
+		>
+		const fading = actions['volume'].callback({ options: { device: 'A', volume: 0, fade: 20 } }, {})
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(device.SetVolume.mock.calls.length).toBeGreaterThan(0)
+		return { device, module, fading }
+	}
+
+	it('stops when the module is destroyed, instead of carrying on talking to the speaker', async () => {
+		const { device, module, fading } = await startFade()
+
+		await module.instance.destroy()
+		const sent = device.SetVolume.mock.calls.length
+		await vi.advanceTimersByTimeAsync(30_000)
+		await fading
+
+		expect(device.SetVolume.mock.calls.length).toBe(sent)
+	})
+
+	it('stops when the settings change and the module connects again', async () => {
+		const { device, module, fading } = await startFade()
+
+		await module.instance.configUpdated(config({ host: '10.0.0.6' }))
+		const sent = device.SetVolume.mock.calls.length
+		await vi.advanceTimersByTimeAsync(30_000)
+		await fading
+
+		expect(device.SetVolume.mock.calls.length).toBe(sent)
+	})
+})
+
 describe('network interface for speaker updates', () => {
 	it('uses the address which was detected automatically by default', async () => {
 		await start([sonosDevice('A', 'Kitchen')])

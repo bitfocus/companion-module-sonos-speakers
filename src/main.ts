@@ -259,6 +259,8 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 	}
 
 	private stopManager(): void {
+		// A fade which is still running would carry on sending volumes to the speakers after the connection is closed
+		this.context?.fader.cancelAll()
 		if (this.pollTimer) {
 			clearInterval(this.pollTimer)
 			this.pollTimer = undefined

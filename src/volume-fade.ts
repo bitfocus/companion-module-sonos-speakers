@@ -55,6 +55,12 @@ export class VolumeFader {
 		this.active.delete(device.Uuid)
 	}
 
+	/** Stop the fades of every speaker, for when the connection to the speakers is closed */
+	public cancelAll(): void {
+		for (const fade of this.active.values()) fade.controller.abort()
+		this.active.clear()
+	}
+
 	/**
 	 * Tell the fader about a volume which a speaker has reported. A volume which the fade did not send means
 	 * something else changed it, such as the Sonos app, so the fade stops instead of overwriting that change.

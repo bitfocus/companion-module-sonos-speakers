@@ -379,3 +379,46 @@ describe('a volume change made by something else', () => {
 		expect(device.SetVolume).toHaveBeenLastCalledWith(90)
 	})
 })
+
+describe('cancelAll', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
+	it('stops the fades of every speaker', async () => {
+		const a = fakeDevice('A', 'Kitchen', 50)
+		const b = fakeDevice('B', 'Office', 50)
+		const fader = new VolumeFader()
+		const doneA = fader.fade(asDevice(a), 0, 10)
+		const doneB = fader.fade(asDevice(b), 100, 10)
+		await vi.advanceTimersByTimeAsync(600)
+
+		fader.cancelAll()
+		const before = [a.SetVolume.mock.calls.length, b.SetVolume.mock.calls.length]
+		await vi.advanceTimersByTimeAsync(20_000)
+		await Promise.all([doneA, doneB])
+
+		expect([a.SetVolume.mock.calls.length, b.SetVolume.mock.calls.length]).toEqual(before)
+	})
+
+	it('does nothing when there are no fades', () => {
+		expect(() => new VolumeFader().cancelAll()).not.toThrow()
+	})
+
+	it('leaves the fader ready for new fades', async () => {
+		const device = fakeDevice('A', 'Kitchen', 50)
+		const fader = new VolumeFader()
+		const first = fader.fade(asDevice(device), 0, 10)
+		await vi.advanceTimersByTimeAsync(400)
+		fader.cancelAll()
+		await first
+
+		const second = fader.fade(asDevice(device), 90, 1)
+		await vi.advanceTimersByTimeAsync(1000)
+		await second
+		expect(device.SetVolume).toHaveBeenLastCalledWith(90)
+	})
+})
