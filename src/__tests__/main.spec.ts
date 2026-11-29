@@ -1,0 +1,514 @@
+import { EventEmitter } from 'node:events'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { InstanceStatus } from '@companion-module/base'
+import { SonosEvents } from '@svrooij/sonos'
+import type { DeviceConfig } from '../config.js'
+import { VolumeFader } from '../volume-fade.js'
+import { fakeDevice, withMocks } from './helpers.js'
+
+// Stand-ins for the Sonos library's network parts. The test decides which speakers "exist" and what connecting does.
+const sonos = vi.hoisted(() => ({
+	devices: [] as unknown[],
+	managers: [] as { CancelSubscription: ReturnType<typeof vi.fn>; InitializeFromDevice: ReturnType<typeof vi.fn> }[],
+	initResults: [] as Promise<boolean>[],
+	initError: undefined as Error | undefined,
+	listener: {
+		GetStatus: () => ({ host: '192.168.1.10', port: 6329 }),
+		UpdateSettings: undefined as unknown as ReturnType<typeof vi.fn>,
+	},
+}))
+
+vi.mock('@svrooij/sonos', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('@svrooij/sonos')>()
+	sonos.listener.UpdateSettings = vi.fn()
+
+	class FakeSonosManager {
+		public readonly Devices = sonos.devices
+		public readonly CancelSubscription = vi.fn()
+		public readonly InitializeFromDevice = vi.fn(async (): Promise<boolean> => {
+			if (sonos.initError) throw sonos.initError
+			return sonos.initResults.shift() ?? true
+		})
+
+		public constructor() {
+			sonos.managers.push(this)
+		}
+	}
+
+	return { ...actual, SonosManager: FakeSonosManager, SonosEventListener: { DefaultInstance: sonos.listener } }
+})
+
+const { default: ControllerInstance } = await import('../main.js')
+
+/** The manager made by the latest connection. The module also creates an unused one when it is constructed. */
+const connectedManager = (): (typeof sonos.managers)[number] => sonos.managers[sonos.managers.length - 1]
+
+/** How many managers were asked to connect to a speaker */
+const connectionAttempts = (): number =>
+	sonos.managers.filter((m) => m.InitializeFromDevice.mock.calls.length > 0).length
+
+const resolved = (value: unknown): ReturnType<typeof vi.fn> => vi.fn().mockResolvedValue(value)
+
+/** A speaker with everything the module reads while connecting and polling */
+function sonosDevice(uuid: string, name: string, volume = 40) {
+	return withMocks(fakeDevice(uuid, name, volume), {
+		Events: new EventEmitter(),
+		CancelEvents: vi.fn(),
+		GetFavorites: resolved({ Result: [{ Title: 'Morning', TrackUri: 'x-sonosapi-stream:1' }] }),
+		GetFavoriteRadioStations: resolved({ Result: [] }),
+		AlarmClockService: { ListAndParseAlarms: resolved([]) },
+		AVTransportService: {
+			GetTransportInfo: resolved({ CurrentTransportState: 'PLAYING' }),
+			GetTransportSettings: resolved({ PlayMode: 'NORMAL' }),
+			GetPositionInfo: resolved({ TrackURI: 'x-file:song', TrackMetaData: { Title: 'Song' } }),
+		},
+		RenderingControlService: {
+			GetVolume: resolved({ CurrentVolume: volume }),
+			GetMute: resolved({ CurrentMute: false }),
+			GetOutputFixed: resolved({ CurrentFixed: false }),
+		},
+	})
+}
+
+type TestDevice = ReturnType<typeof sonosDevice>
+
+const instances: InstanceType<typeof ControllerInstance>[] = []
+
+/** Create the module with a stand-in for the part of Companion it talks to, which records every call */
+function createModule() {
+	const calls = new Map<string, ReturnType<typeof vi.fn>>()
+	const target = { id: 'sonos-test', label: 'sonos', _isInstanceContext: true }
+	const context = new Proxy(target, {
+		get(object, key) {
+			if (typeof key !== 'string') return undefined
+			if (key in object) return object[key as keyof typeof object]
+			if (!calls.has(key)) calls.set(key, vi.fn())
+			return calls.get(key)
+		},
+	})
+
+	const instance = new ControllerInstance(context)
+	instances.push(instance)
+	const call = (name: string): ReturnType<typeof vi.fn> =>
+		(context as unknown as Record<string, ReturnType<typeof vi.fn>>)[name]
+	const log = vi.spyOn(instance, 'log')
+	return { instance, call, log }
+}
+
+type Module = ReturnType<typeof createModule>
+
+const config = (overrides: DeviceConfig = {}): DeviceConfig => ({ host: '10.0.0.5', pollInterval: 0, ...overrides })
+
+/** Wait until connecting has finished and the actions, presets and variables are defined */
+async function connected(module: Module): Promise<void> {
+	await vi.waitFor(() => expect(module.call('checkAllFeedbacks')).toHaveBeenCalled())
+}
+
+async function start(devices: TestDevice[], overrides: DeviceConfig = {}): Promise<Module> {
+	sonos.devices.push(...devices)
+	const module = createModule()
+	await module.instance.init(config(overrides))
+	await connected(module)
+	return module
+}
+
+const lastArg = (mock: ReturnType<typeof vi.fn>, index = 0): unknown => (mock.mock.lastCall as unknown[])[index]
+const variableIds = (module: Module): string[] => Object.keys(lastArg(module.call('setVariableDefinitions')) as object)
+const sectionIds = (module: Module): string[] =>
+	(lastArg(module.call('setPresetDefinitions')) as { id: string }[]).map((section) => section.id)
+const choiceIds = (module: Module): string[] =>
+	(
+		module.instance.getConfigFields().find((f) => f.id === 'controlOnly') as unknown as { choices: { id: string }[] }
+	).choices.map((c) => c.id)
+
+beforeEach(() => {
+	sonos.devices.length = 0
+	sonos.managers.length = 0
+	sonos.initResults.length = 0
+	sonos.initError = undefined
+	sonos.listener.UpdateSettings.mockClear()
+})
+
+afterEach(async () => {
+	await Promise.all(instances.splice(0).map(async (instance) => instance.destroy()))
+	vi.useRealTimers()
+})
+
+describe('connecting', () => {
+	it('connects to the speaker which was picked, on the control port, and reports OK', async () => {
+		const module = await start([sonosDevice('A', 'Kitchen')], { bonjour_host: '10.0.0.7:1443', host: undefined })
+
+		expect(connectedManager().InitializeFromDevice).toHaveBeenCalledWith('10.0.0.7', 1400)
+		expect(module.call('updateStatus')).toHaveBeenCalledWith(InstanceStatus.Ok, null)
+	})
+
+	it('reports a bad config when there is no speaker to connect to', async () => {
+		const module = createModule()
+		await module.instance.init({ pollInterval: 0 })
+
+		await vi.waitFor(() =>
+			expect(module.call('updateStatus')).toHaveBeenCalledWith(
+				InstanceStatus.BadConfig,
+				expect.stringContaining('No speaker'),
+			),
+		)
+		expect(connectionAttempts()).toBe(0)
+	})
+
+	it('reports a connection failure, and stops listening to the speakers', async () => {
+		sonos.initError = new Error('unreachable')
+		const module = createModule()
+		await module.instance.init(config())
+
+		await vi.waitFor(() =>
+			expect(module.call('updateStatus')).toHaveBeenCalledWith(
+				InstanceStatus.ConnectionFailure,
+				'Load manager failed: Error: unreachable',
+			),
+		)
+		expect(connectedManager().CancelSubscription).toHaveBeenCalled()
+		expect(module.call('setActionDefinitions')).not.toHaveBeenCalled()
+	})
+
+	it('defines actions, feedbacks, presets and variables for every speaker', async () => {
+		const module = await start([sonosDevice('A', 'Kitchen'), sonosDevice('B', 'Office')])
+
+		expect(Object.keys(lastArg(module.call('setActionDefinitions')) as object)).toContain('volume')
+		expect(Object.keys(lastArg(module.call('setFeedbackDefinitions')) as object)).toContain('playing')
+		expect(sectionIds(module)).toEqual(expect.arrayContaining(['device_A', 'device_B', 'favourites']))
+		expect(variableIds(module)).toEqual(expect.arrayContaining(['device.A.volume', 'device.B.volume']))
+	})
+
+	it('fills in the variables from the status read from the speakers', async () => {
+		const module = await start([sonosDevice('A', 'Kitchen', 35)])
+
+		const values = lastArg(module.call('setVariableValues')) as Record<string, unknown>
+		expect(values['device.A.volume']).toBe(35)
+		expect(values['device.A.state']).toBe('PLAYING')
+		expect(values['device.A.track_title']).toBe('Song')
+	})
+
+	it('still works when the favourites cannot be loaded', async () => {
+		const device = sonosDevice('A', 'Kitchen')
+		device.GetFavorites.mockRejectedValue(new Error('no favourites'))
+		const module = await start([device])
+
+		expect(module.log).toHaveBeenCalledWith('warn', expect.stringContaining('Failed to load favourites'))
+		expect(sectionIds(module)).toEqual(['device_A'])
+	})
+})
+
+describe('creating presets and variables for one speaker only', () => {
+	const speakers = (): TestDevice[] => [sonosDevice('A', 'Kitchen'), sonosDevice('B', 'Office')]
+
+	it('only defines the variables and presets of the chosen speaker', async () => {
+		const module = await start(speakers(), { controlOnly: 'B' })
+
+		expect(variableIds(module).every((id) => id.startsWith('device.B.'))).toBe(true)
+		expect(sectionIds(module)).toEqual(['device_B', 'favourites'])
+	})
+
+	it('still lets actions target every speaker, so grouping works', async () => {
+		const module = await start(speakers(), { controlOnly: 'B' })
+
+		const actions = lastArg(module.call('setActionDefinitions')) as Record<
+			string,
+			{ options: { id: string; choices?: { id: string }[] }[] }
+		>
+		const join = actions['join_group'].options.find((option) => option.id === 'target')
+		expect(join?.choices?.map((c) => c.id)).toEqual(['A', 'B'])
+	})
+
+	it('keeps to the chosen speaker when presets are refreshed after a group change', async () => {
+		const devices = speakers()
+		const module = await start(devices, { controlOnly: 'B' })
+
+		devices[1].Events.emit(SonosEvents.GroupName)
+		expect(sectionIds(module)).toEqual(['device_B', 'favourites'])
+	})
+
+	it('only updates the variables of the chosen speaker', async () => {
+		const devices = speakers()
+		const module = await start(devices, { controlOnly: 'B' })
+
+		devices[1].Events.emit(SonosEvents.Volume)
+		const values = lastArg(module.call('setVariableValues')) as Record<string, unknown>
+		expect(Object.keys(values).every((id) => id.startsWith('device.B.'))).toBe(true)
+	})
+
+	it('shows every speaker, and says so, when the chosen speaker cannot be found', async () => {
+		const module = await start(speakers(), { controlOnly: 'gone' })
+
+		expect(module.log).toHaveBeenCalledWith('warn', expect.stringContaining('was not found'))
+		expect(sectionIds(module)).toEqual(expect.arrayContaining(['device_A', 'device_B']))
+	})
+
+	it('shows every speaker when set to all speakers', async () => {
+		const module = await start(speakers(), { controlOnly: 'all' })
+		expect(variableIds(module)).toEqual(expect.arrayContaining(['device.A.volume', 'device.B.volume']))
+	})
+})
+
+describe('settings', () => {
+	it('only offers all speakers before the module has connected', () => {
+		expect(choiceIds(createModule())).toEqual(['all'])
+	})
+
+	it('offers the speakers which were found once connected', async () => {
+		const module = await start([sonosDevice('A', 'Kitchen'), sonosDevice('B', 'Office')])
+		expect(choiceIds(module)).toEqual(['all', 'A', 'B'])
+	})
+
+	it('keeps a saved speaker in the list while it is offline', async () => {
+		const module = await start([sonosDevice('A', 'Kitchen')], { controlOnly: 'Z' })
+
+		expect(choiceIds(module)).toEqual(['all', 'A', 'Z'])
+		const field = module.instance.getConfigFields().find((f) => f.id === 'controlOnly') as unknown as {
+			choices: { id: string; label: string }[]
+		}
+		expect(field.choices.at(-1)?.label).toContain('not found')
+	})
+
+	it('keeps the saved speaker in the list even when connecting fails', async () => {
+		sonos.initError = new Error('unreachable')
+		const module = createModule()
+		await module.instance.init(config({ controlOnly: 'B' }))
+		await vi.waitFor(() =>
+			expect(module.call('updateStatus')).toHaveBeenCalledWith(InstanceStatus.ConnectionFailure, expect.anything()),
+		)
+
+		expect(choiceIds(module)).toContain('B')
+	})
+})
+
+describe('changing the settings', () => {
+	it('connects again with a fresh manager and ignores a connection which was replaced while it was still starting', async () => {
+		let finishFirst: (ok: boolean) => void = () => {}
+		sonos.initResults.push(new Promise<boolean>((resolve) => (finishFirst = resolve)))
+		sonos.devices.push(sonosDevice('A', 'Kitchen'))
+
+		const module = createModule()
+		await module.instance.init(config())
+		await module.instance.configUpdated(config({ host: '10.0.0.6' }))
+		await connected(module)
+		expect(connectionAttempts()).toBe(2)
+
+		finishFirst(true)
+		await new Promise((resolve) => setTimeout(resolve, 20))
+
+		// Only the second connection went on to define anything
+		expect(module.call('setActionDefinitions')).toHaveBeenCalledTimes(1)
+		expect(module.call('updateStatus').mock.lastCall).toEqual([InstanceStatus.Ok, null])
+	})
+})
+
+describe('a volume fade which is under way', () => {
+	/** Start a fade down from 40 on a connected module, with the time controlled by the test, and let it send some steps */
+	async function startFade() {
+		const device = sonosDevice('A', 'Kitchen', 40)
+		const module = await start([device])
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+		const actions = lastArg(module.call('setActionDefinitions')) as Record<
+			string,
+			{ callback: (event: unknown, context: unknown) => Promise<void> }
+		>
+		const fading = actions['volume'].callback({ options: { device: 'A', volume: 0, fade: 20 } }, {})
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(device.SetVolume.mock.calls.length).toBeGreaterThan(0)
+		return { device, module, fading }
+	}
+
+	it('stops when the module is destroyed, instead of carrying on talking to the speaker', async () => {
+		const { device, module, fading } = await startFade()
+
+		await module.instance.destroy()
+		const sent = device.SetVolume.mock.calls.length
+		await vi.advanceTimersByTimeAsync(30_000)
+		await fading
+
+		expect(device.SetVolume.mock.calls.length).toBe(sent)
+	})
+
+	it('stops when the settings change and the module connects again', async () => {
+		const { device, module, fading } = await startFade()
+
+		await module.instance.configUpdated(config({ host: '10.0.0.6' }))
+		const sent = device.SetVolume.mock.calls.length
+		await vi.advanceTimersByTimeAsync(30_000)
+		await fading
+
+		expect(device.SetVolume.mock.calls.length).toBe(sent)
+	})
+})
+
+describe('network interface for speaker updates', () => {
+	it('uses the address which was detected automatically by default', async () => {
+		await start([sonosDevice('A', 'Kitchen')])
+		expect(sonos.listener.UpdateSettings).toHaveBeenCalledWith({ host: '192.168.1.10' })
+	})
+
+	it('falls back to automatic, and says so, when the chosen address no longer exists', async () => {
+		const module = await start([sonosDevice('A', 'Kitchen')], { listenerHost: '203.0.113.99' })
+
+		expect(module.log).toHaveBeenCalledWith('warn', expect.stringContaining('no longer exists'))
+		expect(sonos.listener.UpdateSettings).toHaveBeenCalledWith({ host: '192.168.1.10' })
+	})
+})
+
+const GROUP_CHANGE_FEEDBACKS = [
+	'grouped',
+	'coordinator',
+	'playing',
+	'paused',
+	'stopped',
+	'repeat',
+	'shuffle',
+	'album_art',
+]
+
+describe('speaker updates', () => {
+	it.each([
+		[SonosEvents.Volume, ['volume']],
+		[SonosEvents.Mute, ['mute']],
+		[SonosEvents.CurrentTransportState, ['playing', 'paused', 'stopped']],
+		// Joining or leaving a group changes which speaker the track, play state and play mode are read from
+		[SonosEvents.Coordinator, GROUP_CHANGE_FEEDBACKS],
+		[SonosEvents.GroupName, GROUP_CHANGE_FEEDBACKS],
+	])('redraws the matching feedbacks on a %s event', async (event, feedbacks) => {
+		const device = sonosDevice('A', 'Kitchen')
+		const module = await start([device])
+		module.call('checkFeedbacks').mockClear()
+
+		device.Events.emit(event)
+		expect(module.call('checkFeedbacks')).toHaveBeenCalledWith(feedbacks)
+	})
+
+	it('tells the fader about a volume which a speaker reports, so a fade can give way to a manual change', async () => {
+		const noteVolume = vi.spyOn(VolumeFader.prototype, 'noteVolume')
+		const device = sonosDevice('A', 'Kitchen')
+		await start([device])
+
+		device.Events.emit(SonosEvents.Volume, 33)
+		expect(noteVolume).toHaveBeenCalledWith(device, 33)
+	})
+
+	it('updates the variables when a speaker reports a new volume', async () => {
+		const device = sonosDevice('A', 'Kitchen')
+		const module = await start([device])
+		module.call('setVariableValues').mockClear()
+
+		device.Events.emit(SonosEvents.Volume)
+		expect(module.call('setVariableValues')).toHaveBeenCalled()
+	})
+
+	it('redraws the album art when the track changes', async () => {
+		const device = sonosDevice('A', 'Kitchen')
+		const module = await start([device])
+		module.call('checkFeedbacks').mockClear()
+
+		device.Events.emit(SonosEvents.CurrentTrackMetadata, { Title: 'New song', AlbumArtUri: 'http://speaker/art' })
+		expect(module.call('checkFeedbacks')).toHaveBeenCalledWith(['album_art'])
+	})
+
+	it('uses the track a speaker reports', async () => {
+		const device = sonosDevice('A', 'Kitchen')
+		const module = await start([device])
+
+		device.Events.emit(SonosEvents.CurrentTrackMetadata, { Title: 'New song', Artist: 'Band' })
+		const values = lastArg(module.call('setVariableValues')) as Record<string, unknown>
+		expect(values['device.A.track_title']).toBe('New song')
+		expect(values['device.A.track_artist']).toBe('Band')
+	})
+
+	it('explains a failed subscription once, however often it repeats', async () => {
+		const device = sonosDevice('A', 'Kitchen')
+		const module = await start([device])
+
+		device.Events.emit(SonosEvents.SubscriptionError, new Error('blocked by firewall'))
+		device.Events.emit(SonosEvents.SubscriptionError, new Error('blocked by firewall'))
+		device.Events.emit(SonosEvents.SubscriptionError, new Error('something else'))
+
+		const warnings = module.log.mock.calls.filter(
+			([level, message]) => level === 'warn' && String(message).includes('are not reaching'),
+		)
+		expect(warnings).toHaveLength(2)
+	})
+})
+
+describe('polling', () => {
+	it('reads the speakers again at the chosen interval and updates what changed', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+		const device = sonosDevice('A', 'Kitchen', 40)
+		const module = await start([device], { pollInterval: 5 })
+
+		device.RenderingControlService.GetVolume.mockResolvedValue({ CurrentVolume: 33 })
+		module.call('checkAllFeedbacks').mockClear()
+		await vi.advanceTimersByTimeAsync(5000)
+
+		const values = lastArg(module.call('setVariableValues')) as Record<string, unknown>
+		expect(values['device.A.volume']).toBe(33)
+		expect(module.call('checkAllFeedbacks')).toHaveBeenCalled()
+	})
+
+	it('leaves the variables alone when nothing changed', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+		const module = await start([sonosDevice('A', 'Kitchen')], { pollInterval: 5 })
+		module.call('setVariableValues').mockClear()
+
+		await vi.advanceTimersByTimeAsync(10_000)
+		expect(module.call('setVariableValues')).not.toHaveBeenCalled()
+	})
+
+	it('does not poll when the interval is 0', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+		const device = sonosDevice('A', 'Kitchen')
+		await start([device], { pollInterval: 0 })
+		device.RenderingControlService.GetVolume.mockClear()
+
+		await vi.advanceTimersByTimeAsync(60_000)
+		expect(device.RenderingControlService.GetVolume).not.toHaveBeenCalled()
+	})
+
+	it('does not start a new poll while the last one is still running', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+		const device = sonosDevice('A', 'Kitchen')
+		await start([device], { pollInterval: 1 })
+
+		device.RenderingControlService.GetVolume.mockClear()
+		device.RenderingControlService.GetVolume.mockReturnValue(new Promise(() => {}))
+		await vi.advanceTimersByTimeAsync(5000)
+
+		expect(device.RenderingControlService.GetVolume).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe('shutting down', () => {
+	it('stops polling and listening to the speakers', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+		const device = sonosDevice('A', 'Kitchen')
+		const module = await start([device], { pollInterval: 1 })
+
+		await module.instance.destroy()
+		device.RenderingControlService.GetVolume.mockClear()
+		await vi.advanceTimersByTimeAsync(10_000)
+
+		expect(device.RenderingControlService.GetVolume).not.toHaveBeenCalled()
+		expect(device.CancelEvents).toHaveBeenCalled()
+		expect(connectedManager().CancelSubscription).toHaveBeenCalled()
+	})
+
+	it('ignores a connection which finishes after the module was destroyed', async () => {
+		let finish: (ok: boolean) => void = () => {}
+		sonos.initResults.push(new Promise<boolean>((resolve) => (finish = resolve)))
+		sonos.devices.push(sonosDevice('A', 'Kitchen'))
+		const module = createModule()
+		await module.instance.init(config())
+
+		await module.instance.destroy()
+		finish(true)
+		await new Promise((resolve) => setTimeout(resolve, 20))
+
+		expect(module.call('setActionDefinitions')).not.toHaveBeenCalled()
+	})
+})

@@ -4,7 +4,7 @@ import type { SonosContext } from './sonos-context.js'
 import { DevicePicker, VolumePicker } from './choices.js'
 import {
 	combineRgb,
-	type CompanionFeedbackBooleanEvent,
+	type CompanionOptionValues,
 	type CompanionInputFieldDropdown,
 	type JsonValue,
 } from '@companion-module/base'
@@ -28,6 +28,7 @@ export const FeedbackId = {
 	Shuffle: 'shuffle',
 	Grouped: 'grouped',
 	Coordinator: 'coordinator',
+	AlbumArt: 'album_art',
 } as const
 
 export type FeedbackId = (typeof FeedbackId)[keyof typeof FeedbackId]
@@ -60,7 +61,7 @@ export function GetFeedbacksList(ctx: SonosContext): AllFeedbackDefs {
 	const manager = ctx.manager
 	const devices = manager.Devices
 
-	const getDevice = (event: CompanionFeedbackBooleanEvent): SonosDevice | undefined =>
+	const getDevice = (event: { options: CompanionOptionValues }): SonosDevice | undefined =>
 		manager.Devices.find((d) => d.Uuid === event.options.device)
 
 	feedbacks[FeedbackId.Playing] = {
@@ -204,6 +205,28 @@ export function GetFeedbacksList(ctx: SonosContext): AllFeedbackDefs {
 		},
 		callback: (event) => {
 			return !!getDevice(event)?.IsCoordinator
+		},
+	}
+	feedbacks[FeedbackId.AlbumArt] = {
+		name: 'Device album art',
+		type: 'advanced',
+		description: 'Shows the album art of what the speaker is playing as the picture on the button',
+		options: [DevicePicker(devices)],
+		// Only the picture is drawn, so the button's own text and colours stay in charge of everything else
+		affectedProperties: ['imageBuffer'],
+		callback: async (event) => {
+			const device = getDevice(event)
+			// Controls which cannot show an image do not say how big it should be
+			const size = event.image
+			if (!device || !size) return {}
+
+			const pixels = await ctx.art.get(ctx.state.track(device)?.AlbumArtUri, size.width, size.height)
+			if (!pixels) return {}
+			return {
+				imageBuffer: pixels,
+				imageBufferEncoding: { pixelFormat: 'RGBA' },
+				imageBufferPosition: { x: 0, y: 0, width: size.width, height: size.height },
+			}
 		},
 	}
 

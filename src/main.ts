@@ -3,21 +3,40 @@ import type { SonosContext } from './sonos-context.js'
 import { GetActionsList } from './actions.js'
 import {
 	type DeviceConfig,
+	type SpeakerChoice,
 	DEFAULT_POLL_INTERVAL,
 	GetConfigFields,
 	GetListenerChoices,
 	LISTENER_AUTO,
+	NormalizeControlOnly,
 	ResolveSpeaker,
 } from './config.js'
 import { DeviceStateStore, pollDevices, type Track } from './device-state.js'
 import { FeedbackId, GetFeedbacksList } from './feedback.js'
 import { GetPresetsList } from './presets.js'
+import { AlbumArtService } from './album-art.js'
 import { InitVariables, updateVariables } from './variables.js'
+import { VolumeFader } from './volume-fade.js'
 import { InstanceBase, InstanceStatus, type SomeCompanionConfigField } from '@companion-module/base'
 import type { ModuleTypes } from './types.js'
 import type { LibTrack } from './sonos-context.js'
 
 export { UpgradeScripts } from './upgrades.js'
+
+/**
+ * The feedbacks to recheck when a speaker joins or leaves a group. Besides the grouping itself, the track,
+ * play state and play mode of a speaker are read from its group's coordinator, so they come from another speaker.
+ */
+const GROUP_CHANGE_FEEDBACKS = [
+	FeedbackId.Grouped,
+	FeedbackId.Coordinator,
+	FeedbackId.Playing,
+	FeedbackId.Paused,
+	FeedbackId.Stopped,
+	FeedbackId.Repeat,
+	FeedbackId.Shuffle,
+	FeedbackId.AlbumArt,
+] as const
 
 /** The event listener address which was detected automatically */
 let autoListenerHost: string | undefined
@@ -28,6 +47,12 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 	private readonly state = new DeviceStateStore()
 	private pollTimer: NodeJS.Timeout | undefined
 	private readonly reportedSubscriptionErrors = new Set<string>()
+	/** Uuid of the only speaker to create presets and variables for, undefined for all speakers */
+	private controlOnly: string | undefined
+	/** The speakers found by the last connection, to choose from in the settings */
+	private knownSpeakers: SpeakerChoice[] = []
+	/** The speaker chosen in the settings, kept in the list even while it cannot be found */
+	private configuredSpeaker: string | undefined
 	/** Incremented on every (re)initialisation so stale async results can be ignored */
 	private generation = 0
 
@@ -67,6 +92,9 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		this.manager = new SonosManager()
 		const manager = this.manager
 
+		// Remember the choice straight away, so the settings keep showing it when connecting fails
+		this.configuredSpeaker = NormalizeControlOnly(config.controlOnly)
+
 		this.applyListenerHost(config.listenerHost)
 
 		const speaker = ResolveSpeaker(config)
@@ -100,6 +128,9 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		await pollDevices(manager, this.state).catch((e) => this.log('warn', `Failed to read speaker status: ${e}`))
 		if (generation !== this.generation) return
 
+		this.knownSpeakers = manager.Devices.map((d) => ({ id: d.Uuid, label: d.Name }))
+		this.controlOnly = this.resolveControlOnly(manager)
+
 		manager.Devices.forEach((d) => this.subscribeEvents(d))
 		const listener = SonosEventListener.DefaultInstance.GetStatus()
 		this.log('info', `Listening for speaker updates on ${listener.host}:${listener.port}`)
@@ -107,6 +138,13 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		const ctx: SonosContext = {
 			manager,
 			state: this.state,
+			controlOnly: this.controlOnly,
+			art: new AlbumArtService(undefined, {
+				log: (message) => this.log('debug', message),
+				// Covers of the tracks the speakers play are served by the speakers themselves
+				trustedHosts: () => manager.Devices.map((d) => d.Host).filter((host): host is string => Boolean(host)),
+			}),
+			fader: new VolumeFader(),
 			favourites: [],
 			radioStations: [],
 			alarms: [],
@@ -122,7 +160,7 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		await this.loadLists(ctx)
 		if (generation !== this.generation) return
 
-		InitVariables(this, manager, this.state)
+		InitVariables(this, manager, this.state, this.controlOnly)
 		// Presets reference actions and feedbacks, so those need to be defined first
 		this.setActionDefinitions(GetActionsList(ctx))
 		this.setFeedbackDefinitions(GetFeedbacksList(ctx))
@@ -159,7 +197,7 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 			pollDevices(this.manager, this.state)
 				.then((changed) => {
 					if (changed && generation === this.generation) {
-						updateVariables(this, this.manager, this.state)
+						updateVariables(this, this.manager, this.state, this.controlOnly)
 						this.checkAllFeedbacks()
 					}
 				})
@@ -194,7 +232,22 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 	 * Creates the configuration fields for web config.
 	 */
 	public getConfigFields(): SomeCompanionConfigField[] {
-		return GetConfigFields()
+		const speakers = [...this.knownSpeakers]
+		// Keep the saved choice in the list while that speaker is offline, so opening the settings does not lose it
+		if (this.configuredSpeaker && !speakers.some((s) => s.id === this.configuredSpeaker)) {
+			speakers.push({ id: this.configuredSpeaker, label: `${this.configuredSpeaker} (not found)` })
+		}
+		return GetConfigFields(speakers)
+	}
+
+	/** The speaker to restrict presets and variables to, or undefined when set to all speakers or it cannot be found */
+	private resolveControlOnly(manager: SonosManager): string | undefined {
+		const selected = this.configuredSpeaker
+		if (!selected) return undefined
+		if (manager.Devices.some((d) => d.Uuid === selected)) return selected
+
+		this.log('warn', `The selected speaker ${selected} was not found, so all speakers are shown`)
+		return undefined
 	}
 
 	/**
@@ -206,6 +259,8 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 	}
 
 	private stopManager(): void {
+		// A fade which is still running would carry on sending volumes to the speakers after the connection is closed
+		this.context?.fader.cancelAll()
 		if (this.pollTimer) {
 			clearInterval(this.pollTimer)
 			this.pollTimer = undefined
@@ -224,7 +279,7 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 	}
 
 	private subscribeEvents(device: SonosDevice): void {
-		const refresh = (): void => updateVariables(this, this.manager, this.state)
+		const refresh = (): void => updateVariables(this, this.manager, this.state, this.controlOnly)
 		const onTransport = (): void => this.state.noteEvent(device.Uuid, 'transport')
 		const onRendering = (): void => this.state.noteEvent(device.Uuid, 'rendering')
 
@@ -236,11 +291,11 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		device.Events.on(SonosEvents.GroupName, () => {
 			if (this.context) this.setPresetDefinitions(...GetPresetsList(this.context))
 			refresh()
-			this.checkFeedbacks(FeedbackId.Grouped, FeedbackId.Coordinator)
+			this.checkFeedbacks(...GROUP_CHANGE_FEEDBACKS)
 		})
 		device.Events.on(SonosEvents.Coordinator, () => {
 			refresh()
-			this.checkFeedbacks(FeedbackId.Grouped, FeedbackId.Coordinator)
+			this.checkFeedbacks(...GROUP_CHANGE_FEEDBACKS)
 		})
 		// Fired for any AVTransport change, which includes changes of the play mode (repeat and shuffle)
 		device.Events.on(SonosEvents.AVTransport, () => {
@@ -248,7 +303,9 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 			refresh()
 			this.checkFeedbacks(FeedbackId.Repeat, FeedbackId.Shuffle)
 		})
-		device.Events.on(SonosEvents.Volume, () => {
+		device.Events.on(SonosEvents.Volume, (volume: number) => {
+			// A volume which a fade did not send was changed by something else, which the fade should give way to
+			this.context?.fader.noteVolume(device, volume)
 			onRendering()
 			this.checkFeedbacks(FeedbackId.Volume)
 			refresh()
@@ -276,6 +333,7 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 			onTransport()
 			this.state.setTrack(device.Uuid, typeof track === 'string' ? undefined : track)
 			refresh()
+			this.checkFeedbacks(FeedbackId.AlbumArt)
 		})
 	}
 }

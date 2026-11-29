@@ -8,14 +8,14 @@ Control Sonos speakers on your network. Pick any one Sonos speaker from the list
 - Queue: play a queue track, clear the queue, remove the current track, switch to the queue
 - Inputs: line-in, TV (soundbars), load a stream URI
 - Favourites and radio: play a Sonos favourite or TuneIn radio station (loaded when the module connects, use _Refresh favourites, stations and alarms_ after changing them)
-- Volume: set/adjust volume, mute, ramp volume, group volume, group mute
+- Volume: set/adjust volume (both with an optional fade time in seconds), mute, ramp volume, group volume, group mute
 - Grouping: join group, leave group, party mode, transfer playback
 - Alarms: enable/disable, snooze
 - Sound: bass, treble, loudness, balance, night mode, speech enhancement, subwoofer and surround settings (depending on the speaker)
 
 **Feedbacks**
 
-- Playing, paused, stopped, muted, volume, repeat mode, shuffle, grouped, group coordinator
+- Playing, paused, stopped, muted, volume, repeat mode, shuffle, grouped, group coordinator, album art (shows the cover of what is playing as the button picture)
 
 **Variables** (per speaker)
 

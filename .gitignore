@@ -11,3 +11,4 @@ DEBUG-*
 *.tgz
 /.yarn
 /.vscode
+/coverage

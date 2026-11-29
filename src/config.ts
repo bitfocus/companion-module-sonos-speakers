@@ -8,9 +8,21 @@ export type DeviceConfig = {
 	host?: string
 	pollInterval?: number
 	listenerHost?: string
+	/** Uuid of the only speaker to create presets and variables for, or `all` */
+	controlOnly?: string
 }
 
 export const DEFAULT_POLL_INTERVAL = 5
+
+/** Value of the "control only" dropdown which means: create presets and variables for every speaker */
+export const CONTROL_ALL = 'all'
+
+/** The speaker chosen to restrict presets and variables to, or undefined for every speaker */
+export function NormalizeControlOnly(selected: string | undefined): string | undefined {
+	return selected && selected !== CONTROL_ALL ? selected : undefined
+}
+
+export type SpeakerChoice = { id: string; label: string }
 
 /** The default port of the Sonos control API */
 const DEFAULT_SONOS_PORT = 1400
@@ -53,7 +65,8 @@ export function GetListenerChoices(): { id: string; label: string }[] {
 	return choices
 }
 
-export function GetConfigFields(): SomeCompanionConfigField[] {
+/** @param speakers The speakers found when the module last connected, to choose from */
+export function GetConfigFields(speakers: SpeakerChoice[] = []): SomeCompanionConfigField[] {
 	return [
 		{
 			type: 'bonjour-device',
@@ -68,6 +81,16 @@ export function GetConfigFields(): SomeCompanionConfigField[] {
 			width: 6,
 			regex: Regex.IP,
 			isVisibleExpression: '!$(options:bonjour_host)',
+		},
+		{
+			type: 'dropdown',
+			id: 'controlOnly',
+			label: 'Create presets and variables for',
+			description:
+				'Choose one speaker to only get its presets and variables. Actions can still target every speaker, so grouping keeps working. The list is filled in once the module has connected, so save and reopen this window to see your speakers.',
+			width: 6,
+			default: CONTROL_ALL,
+			choices: [{ id: CONTROL_ALL, label: 'All speakers' }, ...speakers],
 		},
 		{
 			type: 'number',
