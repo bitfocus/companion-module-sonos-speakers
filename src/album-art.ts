@@ -1,6 +1,16 @@
 import { downloadImage, isAllowedArtAddress } from './art-download.js'
-import { MAX_CACHED_SIDE, decodeImage, scaleToCover, shrinkToFit, type RawImage } from './image.js'
+import {
+	MAX_CACHED_SIDE,
+	decodeImage,
+	dimPixels,
+	encodePng,
+	scaleToCover,
+	shrinkToFit,
+	type RawImage,
+} from './image.js'
 
+/** How bright a cover is when it is dimmed: 1 is as it was, 0 is black */
+export const DIMMED_BRIGHTNESS = 0.4
 const DEFAULT_MAX_IMAGES = 16
 const DEFAULT_MAX_CONCURRENT = 2
 const DEFAULT_RETRY_AFTER_MS = 30_000
@@ -11,8 +21,8 @@ export type DownloadImage = (url: string) => Promise<Buffer>
 
 interface CachedArt {
 	image: RawImage
-	/** The cover scaled for each button size which asked for it, as base64 RGBA pixels */
-	scaled: Map<string, string>
+	/** The cover as a PNG for each button size and brightness which asked for it, as base64 */
+	png: Map<string, string>
 }
 
 export interface AlbumArtOptions {
@@ -56,29 +66,39 @@ export class AlbumArtService {
 	}
 
 	/**
-	 * The cover at `url`, scaled to fill a button of `width` x `height`, as base64 RGBA pixels.
-	 * Undefined when there is no cover or it cannot be shown, which is not an error as the art is only a nicety.
+	 * The cover at `url` as a PNG for the picture of a button of `width` x `height`, as base64, optionally dimmed.
+	 * Companion draws that picture behind the text of the button. Undefined when there is no cover to show.
 	 */
-	public async get(url: string | undefined, width: number, height: number): Promise<string | undefined> {
-		const address = url?.trim()
-		if (!address || !isAllowedArtAddress(address, this.trustedHosts())) return undefined
-
-		const cover = await this.load(address)
+	public async getPng(
+		url: string | undefined,
+		width: number,
+		height: number,
+		dimmed: boolean,
+	): Promise<string | undefined> {
+		const cover = await this.find(url)
 		if (!cover) return undefined
 
-		const size = `${width}x${height}`
-		let pixels = cover.scaled.get(size)
-		if (pixels === undefined) {
-			pixels = scaleToCover(cover.image, width, height).toString('base64')
-			cover.scaled.set(size, pixels)
+		const key = `${width}x${height}:${dimmed ? 'dimmed' : 'bright'}`
+		let png = cover.png.get(key)
+		if (png === undefined) {
+			const pixels = scaleToCover(cover.image, width, height)
+			png = encodePng(dimmed ? dimPixels(pixels, DIMMED_BRIGHTNESS) : pixels, width, height).toString('base64')
+			cover.png.set(key, png)
 		}
-		return pixels
+		return png
 	}
 
 	/** The size a cover is kept at, once it has been loaded */
 	public cachedSize(url: string): { width: number; height: number } | undefined {
 		const image = this.covers.get(url.trim())?.image
 		return image && { width: image.width, height: image.height }
+	}
+
+	/** The cover at an address, loading it if it is not known yet. Undefined for an address which is not allowed. */
+	private async find(url: string | undefined): Promise<CachedArt | undefined> {
+		const address = url?.trim()
+		if (!address || !isAllowedArtAddress(address, this.trustedHosts())) return undefined
+		return this.load(address)
 	}
 
 	private async load(address: string): Promise<CachedArt | undefined> {
@@ -108,7 +128,7 @@ export class AlbumArtService {
 			if (!decoded) throw new Error('not a PNG or JPEG image which can be read')
 
 			// Only the small version is kept, as a button is never as big as a cover
-			const cover: CachedArt = { image: shrinkToFit(decoded, MAX_CACHED_SIDE), scaled: new Map() }
+			const cover: CachedArt = { image: shrinkToFit(decoded, MAX_CACHED_SIDE), png: new Map() }
 			this.covers.set(address, cover)
 			this.failedAt.delete(address)
 			this.dropOldCovers()

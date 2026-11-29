@@ -1,7 +1,42 @@
 import type { SonosManager } from '@svrooij/sonos'
 import type { CompanionVariableDefinitions, InstanceBase } from '@companion-module/base'
 import { getGroupMembers, selectDevices, type DeviceStateStore } from './device-state.js'
+import { formatClock } from './action-utils.js'
+import { formatRemaining, percentPlayed } from './progress-view.js'
 import type { ModuleTypes, VariablesSchema } from './types.js'
+
+/**
+ * Where the track is. The position is rounded down and the time left up, as a player does,
+ * so that the two always add up to the length of the track.
+ */
+function setProgressValues(
+	values: Partial<VariablesSchema>,
+	prefix: `device.${string}`,
+	progress: ReturnType<DeviceStateStore['progress']>,
+): void {
+	values[`${prefix}.position`] = progress ? formatClock(progress.position) : ''
+	values[`${prefix}.duration`] = progress ? formatClock(progress.duration) : ''
+	values[`${prefix}.remaining`] = progress ? formatRemaining(progress.remaining) : ''
+	values[`${prefix}.progress`] = progress ? percentPlayed(progress) : undefined
+}
+
+/** Update only the variables which change as a track plays, which is what the timer does every second */
+export function updateProgressVariables(
+	instance: InstanceBase<ModuleTypes>,
+	manager: SonosManager,
+	state: DeviceStateStore,
+	only?: string,
+	/** Only the speakers which are playing a track with a length, as the progress of the others does not move */
+	onlyPlaying = false,
+): void {
+	const newValues: Partial<VariablesSchema> = {}
+	for (const dev of selectDevices(manager, only)) {
+		const progress = state.progress(dev)
+		if (onlyPlaying && (!progress || state.transportState(dev) !== 'PLAYING')) continue
+		setProgressValues(newValues, `device.${dev.Uuid}`, progress)
+	}
+	instance.setVariableValues(newValues)
+}
 
 export function updateVariables(
 	instance: InstanceBase<ModuleTypes>,
@@ -34,6 +69,7 @@ export function updateVariables(
 		newValues[`${prefix}.repeat`] = playMode?.repeat ?? ''
 		newValues[`${prefix}.shuffle`] = playMode?.shuffle ?? false
 		newValues[`${prefix}.is_coordinator`] = dev.IsCoordinator
+		setProgressValues(newValues, prefix, state.progress(dev))
 		newValues[`${prefix}.group_members`] = getGroupMembers(manager, dev)
 			.map((d) => d.Name)
 			.join(', ')
@@ -69,6 +105,10 @@ export function InitVariables(
 		variables[`${prefix}.repeat`] = { name: `Repeat mode: off, all or one (${dev.Name})` }
 		variables[`${prefix}.shuffle`] = { name: `Shuffle enabled (${dev.Name})` }
 		variables[`${prefix}.is_coordinator`] = { name: `Is the coordinator of its group (${dev.Name})` }
+		variables[`${prefix}.position`] = { name: `Time into the current track, e.g. 1:05 (${dev.Name})` }
+		variables[`${prefix}.duration`] = { name: `Length of the current track, e.g. 4:00 (${dev.Name})` }
+		variables[`${prefix}.remaining`] = { name: `Time left in the current track, e.g. -2:55 (${dev.Name})` }
+		variables[`${prefix}.progress`] = { name: `How far through the current track, number 0-100 (${dev.Name})` }
 		variables[`${prefix}.group_members`] = { name: `Names of all speakers in the group (${dev.Name})` }
 	})
 

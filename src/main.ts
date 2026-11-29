@@ -11,11 +11,12 @@ import {
 	NormalizeControlOnly,
 	ResolveSpeaker,
 } from './config.js'
-import { DeviceStateStore, pollDevices, type Track } from './device-state.js'
+import { DeviceStateStore, pollDevices, pollPositions, selectDevices, type Track } from './device-state.js'
 import { FeedbackId, GetFeedbacksList } from './feedback.js'
 import { GetPresetsList } from './presets.js'
 import { AlbumArtService } from './album-art.js'
-import { InitVariables, updateVariables } from './variables.js'
+import { ProgressViewStore } from './progress-view.js'
+import { InitVariables, updateProgressVariables, updateVariables } from './variables.js'
 import { VolumeFader } from './volume-fade.js'
 import { InstanceBase, InstanceStatus, type SomeCompanionConfigField } from '@companion-module/base'
 import type { ModuleTypes } from './types.js'
@@ -36,7 +37,13 @@ const GROUP_CHANGE_FEEDBACKS = [
 	FeedbackId.Repeat,
 	FeedbackId.Shuffle,
 	FeedbackId.AlbumArt,
+	FeedbackId.TrackInfo,
 ] as const
+
+/** How long to wait after a change before the speakers are read again, so that a burst of changes is read once */
+const POLL_SOON_DELAY_MS = 300
+/** How often the progress of the tracks which are playing is moved on */
+const PROGRESS_INTERVAL_MS = 1000
 
 /** The event listener address which was detected automatically */
 let autoListenerHost: string | undefined
@@ -44,8 +51,18 @@ let autoListenerHost: string | undefined
 export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 	private manager = new SonosManager()
 	private context: SonosContext | undefined
-	private readonly state = new DeviceStateStore()
+	/** What is known about the speakers. A new one is made for every connection, so a reading which is still going
+	 * on from the last connection can only write into the old one. */
+	private state = new DeviceStateStore()
 	private pollTimer: NodeJS.Timeout | undefined
+	/** Moves the progress of the tracks on, as the speakers do not report it as it changes */
+	private progressTimer: NodeJS.Timeout | undefined
+	/** Waits a moment after a change, so that several are dealt with by one reading of the speakers */
+	private pollSoonTimer: NodeJS.Timeout | undefined
+	/** The connection which is reading the speakers right now, if any */
+	private pollingGeneration: number | undefined
+	/** Set when something changed during a reading, which that reading may not have seen. It is then repeated. */
+	private pollAgain: { positionsOnly: boolean } | undefined
 	private readonly reportedSubscriptionErrors = new Set<string>()
 	/** Uuid of the only speaker to create presets and variables for, undefined for all speakers */
 	private controlOnly: string | undefined
@@ -85,7 +102,7 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		this.updateStatus(InstanceStatus.Connecting)
 
 		this.stopManager()
-		this.state.clear()
+		this.state = new DeviceStateStore()
 		this.reportedSubscriptionErrors.clear()
 		this.context = undefined
 		// Use a fresh manager, so event handlers of the previous one cannot fire into the new state
@@ -131,7 +148,7 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		this.knownSpeakers = manager.Devices.map((d) => ({ id: d.Uuid, label: d.Name }))
 		this.controlOnly = this.resolveControlOnly(manager)
 
-		manager.Devices.forEach((d) => this.subscribeEvents(d))
+		manager.Devices.forEach((d) => this.subscribeEvents(d, generation))
 		const listener = SonosEventListener.DefaultInstance.GetStatus()
 		this.log('info', `Listening for speaker updates on ${listener.host}:${listener.port}`)
 
@@ -145,6 +162,8 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 				trustedHosts: () => manager.Devices.map((d) => d.Host).filter((host): host is string => Boolean(host)),
 			}),
 			fader: new VolumeFader(),
+			progressView: new ProgressViewStore(),
+			redrawProgress: () => this.checkFeedbacks(FeedbackId.Progress),
 			favourites: [],
 			radioStations: [],
 			alarms: [],
@@ -168,6 +187,7 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 
 		this.checkAllFeedbacks()
 		this.startPolling(config.pollInterval ?? DEFAULT_POLL_INTERVAL, generation)
+		this.startProgressTimer(generation)
 	}
 
 	/** Choose the network interface the speakers send their updates to. The listener is shared by the whole process. */
@@ -190,22 +210,81 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 	private startPolling(intervalSeconds: number, generation: number): void {
 		if (!(intervalSeconds > 0)) return
 
-		let running = false
-		this.pollTimer = setInterval(() => {
-			if (running || generation !== this.generation) return
-			running = true
-			pollDevices(this.manager, this.state)
-				.then((changed) => {
-					if (changed && generation === this.generation) {
-						updateVariables(this, this.manager, this.state, this.controlOnly)
-						this.checkAllFeedbacks()
-					}
-				})
-				.catch((e) => this.log('debug', `Failed to read speaker status: ${e}`))
-				.finally(() => {
-					running = false
-				})
-		}, intervalSeconds * 1000)
+		this.pollTimer = setInterval(() => this.poll(generation), intervalSeconds * 1000)
+	}
+
+	/**
+	 * Read the status of the speakers, or only where their tracks are. If that is already being done, nothing
+	 * more is started, but a reading asked for because something changed (`catchUp`) is done again afterwards,
+	 * as the reading which is under way may have been taken before the change.
+	 */
+	private poll(generation: number, options: { catchUp?: boolean; positionsOnly?: boolean } = {}): void {
+		if (generation !== this.generation) return
+		const positionsOnly = options.positionsOnly ?? false
+		if (this.pollingGeneration === generation) {
+			if (options.catchUp) this.pollAgain = { positionsOnly }
+			return
+		}
+		this.pollingGeneration = generation
+		// Whether a progress is being shown now, as a reading may find that there is none any more
+		const hadProgress = this.hasProgress()
+
+		const reading = positionsOnly
+			? pollPositions(this.manager, this.state).then(() => false)
+			: pollDevices(this.manager, this.state)
+		reading
+			.then((changed) => {
+				if (generation !== this.generation) return
+				if (changed) {
+					updateVariables(this, this.manager, this.state, this.controlOnly)
+					this.checkAllFeedbacks()
+				} else if (hadProgress || this.hasProgress()) {
+					// Nothing else changed, but the position may have, such as when the track is moved in the Sonos app,
+					// or it may be unknown now, which the buttons and variables should be told
+					updateProgressVariables(this, this.manager, this.state, this.controlOnly)
+					this.checkFeedbacks(FeedbackId.Progress)
+				}
+			})
+			.catch((e) => this.log('debug', `Failed to read speaker status: ${e}`))
+			.finally(() => {
+				if (this.pollingGeneration === generation) this.pollingGeneration = undefined
+				const again = this.pollAgain
+				this.pollAgain = undefined
+				if (again && generation === this.generation) this.poll(generation, { catchUp: true, ...again })
+			})
+	}
+
+	/**
+	 * Read the speakers shortly, rather than at the next regular reading. The position in the track is not
+	 * reported by the speakers, so after the track or the play state changes it is read again at once.
+	 * Only the position is read, which is one request for each group, as the speakers say everything else
+	 * themselves, when they can, or it is read at the next regular reading.
+	 */
+	private pollSoon(generation: number): void {
+		if (this.pollSoonTimer) return
+		this.pollSoonTimer = setTimeout(() => {
+			this.pollSoonTimer = undefined
+			this.poll(generation, { catchUp: true, positionsOnly: true })
+		}, POLL_SOON_DELAY_MS)
+	}
+
+	/** Whether the position in the track is known for any of the speakers which are shown */
+	private hasProgress(): boolean {
+		return selectDevices(this.manager, this.controlOnly).some((d) => this.state.progress(d) !== undefined)
+	}
+
+	/** Every second, move on the progress of the tracks which are playing, so the time left and bars keep up */
+	private startProgressTimer(generation: number): void {
+		this.progressTimer = setInterval(() => {
+			if (generation !== this.generation) return
+			const playing = selectDevices(this.manager, this.controlOnly).some(
+				(d) => this.state.progress(d) !== undefined && this.state.transportState(d) === 'PLAYING',
+			)
+			if (!playing) return
+
+			updateProgressVariables(this, this.manager, this.state, this.controlOnly, true)
+			this.checkFeedbacks(FeedbackId.Progress)
+		}, PROGRESS_INTERVAL_MS)
 	}
 
 	/** Load the favourites, radio stations and alarms. Failing to load these should not stop the module working. */
@@ -265,6 +344,15 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 			clearInterval(this.pollTimer)
 			this.pollTimer = undefined
 		}
+		if (this.progressTimer) {
+			clearInterval(this.progressTimer)
+			this.progressTimer = undefined
+		}
+		if (this.pollSoonTimer) {
+			clearTimeout(this.pollSoonTimer)
+			this.pollSoonTimer = undefined
+		}
+		this.pollAgain = undefined
 		try {
 			this.manager.CancelSubscription()
 		} catch {
@@ -278,14 +366,22 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		}
 	}
 
-	private subscribeEvents(device: SonosDevice): void {
+	private subscribeEvents(device: SonosDevice, generation: number): void {
 		const refresh = (): void => updateVariables(this, this.manager, this.state, this.controlOnly)
 		const onTransport = (): void => this.state.noteEvent(device.Uuid, 'transport')
 		const onRendering = (): void => this.state.noteEvent(device.Uuid, 'rendering')
 
 		device.Events.on(SonosEvents.CurrentTransportState, () => {
 			onTransport()
-			this.checkFeedbacks(FeedbackId.Playing, FeedbackId.Paused, FeedbackId.Stopped)
+			this.pollSoon(generation)
+			// The art is dimmed while paused or stopped, and the progress only moves while playing
+			this.checkFeedbacks(
+				FeedbackId.Playing,
+				FeedbackId.Paused,
+				FeedbackId.Stopped,
+				FeedbackId.AlbumArt,
+				FeedbackId.Progress,
+			)
 			refresh()
 		})
 		device.Events.on(SonosEvents.GroupName, () => {
@@ -294,6 +390,7 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 			this.checkFeedbacks(...GROUP_CHANGE_FEEDBACKS)
 		})
 		device.Events.on(SonosEvents.Coordinator, () => {
+			this.pollSoon(generation)
 			refresh()
 			this.checkFeedbacks(...GROUP_CHANGE_FEEDBACKS)
 		})
@@ -327,13 +424,15 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		})
 		device.Events.on(SonosEvents.CurrentTrackUri, () => {
 			onTransport()
+			this.pollSoon(generation)
 			refresh()
 		})
 		device.Events.on(SonosEvents.CurrentTrackMetadata, (track: Track | string) => {
 			onTransport()
+			this.pollSoon(generation)
 			this.state.setTrack(device.Uuid, typeof track === 'string' ? undefined : track)
 			refresh()
-			this.checkFeedbacks(FeedbackId.AlbumArt)
+			this.checkFeedbacks(FeedbackId.AlbumArt, FeedbackId.TrackInfo)
 		})
 	}
 }

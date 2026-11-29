@@ -4,6 +4,7 @@ import { ActionId, GetActionsList } from '../actions.js'
 import { AlbumArtService } from '../album-art.js'
 import { DeviceStateStore } from '../device-state.js'
 import { FeedbackId, GetFeedbacksList } from '../feedback.js'
+import { ProgressViewStore } from '../progress-view.js'
 import type { SonosContext } from '../sonos-context.js'
 import { VolumeFader } from '../volume-fade.js'
 
@@ -67,6 +68,8 @@ export function fakeContext(devices: FakeDevice[], overrides: Partial<SonosConte
 		state: new DeviceStateStore(),
 		controlOnly: undefined,
 		fader: new VolumeFader(),
+		progressView: new ProgressViewStore(),
+		redrawProgress: vi.fn(),
 		// Tests never use the network, so there is no art unless a test provides it
 		art: new AlbumArtService(async () => {
 			throw new Error('no network in tests')
@@ -104,6 +107,9 @@ export async function runFeedback(
 
 /** What an advanced feedback gives back, such as an image for the button */
 export interface AdvancedResult {
+	png64?: string
+	pngalignment?: string
+	text?: string
 	imageBuffer?: string
 	imageBufferEncoding?: { pixelFormat: string }
 	imageBufferPosition?: { x: number; y: number; width: number; height: number }

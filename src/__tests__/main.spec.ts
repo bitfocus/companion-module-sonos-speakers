@@ -365,13 +365,15 @@ const GROUP_CHANGE_FEEDBACKS = [
 	'repeat',
 	'shuffle',
 	'album_art',
+	'track_info',
 ]
 
 describe('speaker updates', () => {
 	it.each([
 		[SonosEvents.Volume, ['volume']],
 		[SonosEvents.Mute, ['mute']],
-		[SonosEvents.CurrentTransportState, ['playing', 'paused', 'stopped']],
+		// The art is dimmed while paused or stopped, and the progress only moves while playing
+		[SonosEvents.CurrentTransportState, ['playing', 'paused', 'stopped', 'album_art', 'track_progress']],
 		// Joining or leaving a group changes which speaker the track, play state and play mode are read from
 		[SonosEvents.Coordinator, GROUP_CHANGE_FEEDBACKS],
 		[SonosEvents.GroupName, GROUP_CHANGE_FEEDBACKS],
@@ -402,13 +404,13 @@ describe('speaker updates', () => {
 		expect(module.call('setVariableValues')).toHaveBeenCalled()
 	})
 
-	it('redraws the album art when the track changes', async () => {
+	it('redraws the album art and track information when the track changes', async () => {
 		const device = sonosDevice('A', 'Kitchen')
 		const module = await start([device])
 		module.call('checkFeedbacks').mockClear()
 
 		device.Events.emit(SonosEvents.CurrentTrackMetadata, { Title: 'New song', AlbumArtUri: 'http://speaker/art' })
-		expect(module.call('checkFeedbacks')).toHaveBeenCalledWith(['album_art'])
+		expect(module.call('checkFeedbacks')).toHaveBeenCalledWith(['album_art', 'track_info'])
 	})
 
 	it('uses the track a speaker reports', async () => {
@@ -480,6 +482,337 @@ describe('polling', () => {
 		await vi.advanceTimersByTimeAsync(5000)
 
 		expect(device.RenderingControlService.GetVolume).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe('track progress', () => {
+	it('redraws the gauges when what they show is changed with the button', async () => {
+		const device = sonosDevice('A', 'Kitchen')
+		const module = await start([device])
+		module.call('checkFeedbacks').mockClear()
+
+		const actions = lastArg(module.call('setActionDefinitions')) as Record<
+			string,
+			{ callback: (event: unknown, context: unknown) => Promise<void> }
+		>
+		await actions['progress_view'].callback({ options: { device: 'A', mode: 'cycle' } }, {})
+
+		expect(module.call('checkFeedbacks')).toHaveBeenCalledWith(['track_progress'])
+	})
+
+	/** A speaker which is in a track a minute in, of four minutes */
+	function inATrack(transport = 'PLAYING') {
+		const device = sonosDevice('A', 'Kitchen')
+		device.AVTransportService.GetPositionInfo.mockResolvedValue({
+			TrackURI: 'x-file:song',
+			TrackMetaData: { Title: 'Song' },
+			RelTime: '0:01:00',
+			TrackDuration: '0:04:00',
+		})
+		device.AVTransportService.GetTransportInfo.mockResolvedValue({ CurrentTransportState: transport })
+		return device
+	}
+
+	describe('the timer', () => {
+		it('updates the progress every second while a track is playing', async () => {
+			vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+			const module = await start([inATrack()])
+			module.call('setVariableValues').mockClear()
+			module.call('checkFeedbacks').mockClear()
+
+			await vi.advanceTimersByTimeAsync(1000)
+
+			const values = lastArg(module.call('setVariableValues')) as Record<string, unknown>
+			expect(values['device.A.position']).toBe('1:00')
+			expect(values['device.A.remaining']).toBe('-3:00')
+			expect(values['device.A.progress']).toBe(25)
+			expect(module.call('checkFeedbacks')).toHaveBeenCalledWith(['track_progress'])
+		})
+
+		it('only updates the progress variables, as nothing else changes by the second', async () => {
+			vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+			const module = await start([inATrack()])
+			module.call('setVariableValues').mockClear()
+
+			await vi.advanceTimersByTimeAsync(1000)
+			const names = Object.keys(lastArg(module.call('setVariableValues')) as object).map((id) =>
+				id.split('.').slice(2).join('.'),
+			)
+			expect(names.sort()).toEqual(['duration', 'position', 'progress', 'remaining'])
+		})
+
+		it('only moves on the speakers which are playing', async () => {
+			vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+			const playing = inATrack()
+			const paused = inATrack('PAUSED_PLAYBACK')
+			Object.assign(paused, { Uuid: 'B', Name: 'Office' })
+			const module = await start([playing, paused])
+			module.call('setVariableValues').mockClear()
+
+			await vi.advanceTimersByTimeAsync(1000)
+			const values = lastArg(module.call('setVariableValues')) as Record<string, unknown>
+			expect(Object.keys(values).every((id) => id.startsWith('device.A.'))).toBe(true)
+		})
+
+		it('leaves everything alone while nothing is playing', async () => {
+			vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+			const module = await start([inATrack('PAUSED_PLAYBACK')])
+			module.call('setVariableValues').mockClear()
+			module.call('checkFeedbacks').mockClear()
+
+			await vi.advanceTimersByTimeAsync(5000)
+			expect(module.call('setVariableValues')).not.toHaveBeenCalled()
+			expect(module.call('checkFeedbacks')).not.toHaveBeenCalled()
+		})
+
+		it('leaves everything alone for a track with no length, such as a stream', async () => {
+			vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+			const device = inATrack()
+			device.AVTransportService.GetPositionInfo.mockResolvedValue({
+				TrackURI: 'x-rincon-mp3radio://a',
+				RelTime: '0:00:09',
+				TrackDuration: '0:00:00',
+			})
+			const module = await start([device])
+			module.call('setVariableValues').mockClear()
+
+			await vi.advanceTimersByTimeAsync(5000)
+			expect(module.call('setVariableValues')).not.toHaveBeenCalled()
+		})
+
+		it('only updates the chosen speaker when the module is set to one', async () => {
+			vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+			const other = inATrack()
+			const chosen = inATrack()
+			Object.assign(chosen, { Uuid: 'B', Name: 'Office' })
+			const module = await start([other, chosen], { controlOnly: 'B' })
+			module.call('setVariableValues').mockClear()
+
+			await vi.advanceTimersByTimeAsync(1000)
+			const values = lastArg(module.call('setVariableValues')) as Record<string, unknown>
+			expect(Object.keys(values).every((id) => id.startsWith('device.B.'))).toBe(true)
+		})
+
+		it('stops when the module is destroyed', async () => {
+			vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+			const module = await start([inATrack()])
+			await module.instance.destroy()
+			module.call('setVariableValues').mockClear()
+
+			await vi.advanceTimersByTimeAsync(10_000)
+			expect(module.call('setVariableValues')).not.toHaveBeenCalled()
+		})
+	})
+
+	describe('reading the position again when something changes', () => {
+		it.each([
+			[SonosEvents.CurrentTrackMetadata, { Title: 'Next song' }],
+			[SonosEvents.CurrentTransportState, undefined],
+			[SonosEvents.Coordinator, undefined],
+		])('does so soon after a %s event, once however many there are', async (event, payload) => {
+			const device = inATrack()
+			await start([device])
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+			device.AVTransportService.GetPositionInfo.mockClear()
+
+			device.Events.emit(event, payload)
+			device.Events.emit(event, payload)
+			expect(device.AVTransportService.GetPositionInfo).not.toHaveBeenCalled()
+
+			await vi.advanceTimersByTimeAsync(1000)
+			expect(device.AVTransportService.GetPositionInfo).toHaveBeenCalledTimes(1)
+		})
+
+		it('does so even when reading the speakers regularly is turned off', async () => {
+			const device = inATrack()
+			await start([device], { pollInterval: 0 })
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+			device.AVTransportService.GetPositionInfo.mockClear()
+
+			device.Events.emit(SonosEvents.CurrentTransportState)
+			await vi.advanceTimersByTimeAsync(1000)
+			expect(device.AVTransportService.GetPositionInfo).toHaveBeenCalledTimes(1)
+		})
+
+		it('updates the progress with what it reads', async () => {
+			const device = inATrack('PAUSED_PLAYBACK')
+			const module = await start([device])
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+			device.AVTransportService.GetPositionInfo.mockResolvedValue({
+				TrackURI: 'x-file:other',
+				TrackMetaData: { Title: 'Other' },
+				RelTime: '0:02:00',
+				TrackDuration: '0:03:00',
+			})
+			module.call('setVariableValues').mockClear()
+
+			device.Events.emit(SonosEvents.CurrentTrackMetadata, { Title: 'Other' })
+			await vi.advanceTimersByTimeAsync(1000)
+
+			const values = lastArg(module.call('setVariableValues')) as Record<string, unknown>
+			expect(values['device.A.position']).toBe('2:00')
+			expect(values['device.A.remaining']).toBe('-1:00')
+		})
+
+		it('reads again once the reading under way is done, if a change came in while it was going on', async () => {
+			vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+			const device = inATrack()
+			await start([device], { pollInterval: 5 })
+			device.AVTransportService.GetPositionInfo.mockClear()
+			let finishOld: (reading: unknown) => void = () => {}
+			device.AVTransportService.GetPositionInfo.mockReturnValueOnce(new Promise((resolve) => (finishOld = resolve)))
+
+			// The regular reading starts, and waits for the speaker
+			await vi.advanceTimersByTimeAsync(5000)
+			expect(device.AVTransportService.GetPositionInfo).toHaveBeenCalledTimes(1)
+
+			// The track changes meanwhile, which that reading may not have seen
+			device.Events.emit(SonosEvents.CurrentTrackMetadata, { Title: 'Next song' })
+			await vi.advanceTimersByTimeAsync(1000)
+			expect(device.AVTransportService.GetPositionInfo).toHaveBeenCalledTimes(1)
+
+			finishOld({
+				TrackURI: 'x-file:old',
+				TrackMetaData: { Title: 'Old' },
+				RelTime: '0:03:00',
+				TrackDuration: '0:04:00',
+			})
+			await vi.advanceTimersByTimeAsync(0)
+			expect(device.AVTransportService.GetPositionInfo).toHaveBeenCalledTimes(2)
+		})
+
+		it('does not keep reading again when nothing new has come in', async () => {
+			vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+			const device = inATrack()
+			await start([device], { pollInterval: 5 })
+			device.AVTransportService.GetPositionInfo.mockClear()
+
+			await vi.advanceTimersByTimeAsync(5000)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(device.AVTransportService.GetPositionInfo).toHaveBeenCalledTimes(1)
+		})
+
+		it('only reads the position, not everything, when reading the speakers regularly is turned off', async () => {
+			const device = inATrack()
+			await start([device], { pollInterval: 0 })
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+			for (const mock of [
+				device.AVTransportService.GetPositionInfo,
+				device.AVTransportService.GetTransportInfo,
+				device.RenderingControlService.GetVolume,
+				device.RenderingControlService.GetMute,
+			]) {
+				mock.mockClear()
+			}
+
+			device.Events.emit(SonosEvents.CurrentTransportState)
+			await vi.advanceTimersByTimeAsync(1000)
+
+			expect(device.AVTransportService.GetPositionInfo).toHaveBeenCalledTimes(1)
+			expect(device.AVTransportService.GetTransportInfo).not.toHaveBeenCalled()
+			expect(device.RenderingControlService.GetVolume).not.toHaveBeenCalled()
+			expect(device.RenderingControlService.GetMute).not.toHaveBeenCalled()
+		})
+
+		it('only reads the position, as the speakers say everything else themselves, when they are also read regularly', async () => {
+			const device = inATrack()
+			await start([device], { pollInterval: 5 })
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+			device.AVTransportService.GetPositionInfo.mockClear()
+			device.AVTransportService.GetTransportInfo.mockClear()
+			device.RenderingControlService.GetVolume.mockClear()
+
+			device.Events.emit(SonosEvents.CurrentTransportState)
+			await vi.advanceTimersByTimeAsync(1000)
+
+			expect(device.AVTransportService.GetPositionInfo).toHaveBeenCalledTimes(1)
+			expect(device.AVTransportService.GetTransportInfo).not.toHaveBeenCalled()
+			expect(device.RenderingControlService.GetVolume).not.toHaveBeenCalled()
+		})
+
+		it('ignores a reading which finishes after the module has connected again', async () => {
+			const device = inATrack()
+			const module = await start([device])
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+			// A reading of the position is under way, and waits for the speaker
+			let finishOld: (reading: unknown) => void = () => {}
+			device.AVTransportService.GetPositionInfo.mockReturnValueOnce(new Promise((resolve) => (finishOld = resolve)))
+			device.Events.emit(SonosEvents.CurrentTransportState)
+			await vi.advanceTimersByTimeAsync(1000)
+
+			// The settings change, and the module connects again, reading the speaker for itself
+			await module.instance.configUpdated(config({ host: '10.0.0.6' }))
+			vi.useRealTimers()
+			await vi.waitFor(() => expect(module.call('checkAllFeedbacks').mock.calls.length).toBeGreaterThan(1))
+
+			// Then the old reading finishes, with a position from before
+			finishOld({
+				TrackURI: 'x-file:old',
+				TrackMetaData: { Title: 'Old' },
+				RelTime: '0:03:00',
+				TrackDuration: '0:04:00',
+			})
+			await new Promise((resolve) => setTimeout(resolve, 20))
+
+			const feedbacks = lastArg(module.call('setFeedbackDefinitions')) as Record<
+				string,
+				{ callback: (event: unknown, context: unknown) => Promise<{ text?: string }> }
+			>
+			const shown = await feedbacks['track_progress'].callback({ options: { device: 'A', view: 'elapsed' } }, {})
+			expect(shown.text).toBe('1:00')
+		})
+
+		it('shows that the progress is gone when a reading finds none and nothing else changed', async () => {
+			vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+			const device = inATrack()
+			const module = await start([device], { pollInterval: 5 })
+			expect((lastArg(module.call('setVariableValues')) as Record<string, unknown>)['device.A.position']).toBe('1:00')
+
+			// A stream starts: the track and everything else look just the same to the module, but it has no length
+			device.AVTransportService.GetPositionInfo.mockResolvedValue({
+				TrackURI: 'x-file:song',
+				TrackMetaData: { Title: 'Song' },
+				RelTime: '0:00:09',
+				TrackDuration: '0:00:00',
+			})
+			module.call('setVariableValues').mockClear()
+			module.call('checkFeedbacks').mockClear()
+			await vi.advanceTimersByTimeAsync(5000)
+
+			const values = lastArg(module.call('setVariableValues')) as Record<string, unknown>
+			expect(values['device.A.position']).toBe('')
+			expect(values['device.A.progress']).toBeUndefined()
+			expect(module.call('checkFeedbacks')).toHaveBeenCalledWith(['track_progress'])
+		})
+
+		it('does not start another read while the last one has not finished', async () => {
+			const device = inATrack()
+			await start([device])
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+			device.AVTransportService.GetPositionInfo.mockClear()
+			device.AVTransportService.GetPositionInfo.mockReturnValue(new Promise(() => {}))
+
+			device.Events.emit(SonosEvents.CurrentTransportState)
+			await vi.advanceTimersByTimeAsync(1000)
+			device.Events.emit(SonosEvents.CurrentTransportState)
+			await vi.advanceTimersByTimeAsync(1000)
+
+			expect(device.AVTransportService.GetPositionInfo).toHaveBeenCalledTimes(1)
+		})
+
+		it('is not done after the module has been destroyed', async () => {
+			const device = inATrack()
+			const module = await start([device])
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+			device.AVTransportService.GetPositionInfo.mockClear()
+
+			device.Events.emit(SonosEvents.CurrentTransportState)
+			await module.instance.destroy()
+			await vi.advanceTimersByTimeAsync(5000)
+
+			expect(device.AVTransportService.GetPositionInfo).not.toHaveBeenCalled()
+		})
 	})
 })
 

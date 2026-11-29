@@ -150,3 +150,232 @@ describe('DeviceStateStore', () => {
 		})
 	})
 })
+
+describe('track progress', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+		vi.setSystemTime(1_000_000)
+	})
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
+	const speaker = (transport: string | undefined) => {
+		const device = fakeDevice('A', 'Kitchen')
+		device.CurrentTransportState = transport
+		return device
+	}
+
+	it('is unknown until a position has been read', () => {
+		expect(new DeviceStateStore().progress(asDevice(speaker('PLAYING')))).toBeUndefined()
+	})
+
+	it.each([0, -1, Number.NaN])('is unknown for a track with a length of %s, such as a radio stream', (duration) => {
+		const store = new DeviceStateStore()
+		store.setPosition('A', 30, duration)
+		expect(store.progress(asDevice(speaker('PLAYING')))).toBeUndefined()
+	})
+
+	it('says where the track is, how long it is and how much is left', () => {
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240)
+		expect(store.progress(asDevice(speaker('PAUSED_PLAYBACK')))).toEqual({
+			position: 60,
+			duration: 240,
+			remaining: 180,
+			fraction: 0.25,
+		})
+	})
+
+	it('moves on with the time while the track is playing, between readings', () => {
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240)
+
+		vi.setSystemTime(1_000_000 + 30_000)
+		expect(store.progress(asDevice(speaker('PLAYING')))).toMatchObject({
+			position: 90,
+			remaining: 150,
+			fraction: 0.375,
+		})
+	})
+
+	it.each(['PAUSED_PLAYBACK', 'STOPPED', 'TRANSITIONING', undefined])(
+		'stays where it was while the state is %s',
+		(state) => {
+			const store = new DeviceStateStore()
+			store.setPosition('A', 60, 240)
+
+			vi.setSystemTime(1_000_000 + 30_000)
+			expect(store.progress(asDevice(speaker(state)))?.position).toBe(60)
+		},
+	)
+
+	it('never goes past the end of the track', () => {
+		const store = new DeviceStateStore()
+		store.setPosition('A', 200, 240)
+
+		vi.setSystemTime(1_000_000 + 1_000_000)
+		expect(store.progress(asDevice(speaker('PLAYING')))).toMatchObject({ position: 240, remaining: 0, fraction: 1 })
+	})
+
+	it('starts again from a new reading', () => {
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240)
+		vi.setSystemTime(1_000_000 + 30_000)
+		store.setPosition('A', 10, 300)
+
+		expect(store.progress(asDevice(speaker('PAUSED_PLAYBACK')))).toMatchObject({ position: 10, duration: 300 })
+	})
+
+	it('is read from the coordinator for every speaker in the group', () => {
+		const coordinator = speaker('PAUSED_PLAYBACK')
+		const member = fakeDevice('B', 'Office')
+		member.Coordinator = coordinator
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240)
+
+		expect(store.progress(asDevice(member))).toMatchObject({ position: 60, duration: 240 })
+	})
+
+	it('is forgotten when the store is cleared', () => {
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240)
+		store.clear()
+		expect(store.progress(asDevice(speaker('PAUSED_PLAYBACK')))).toBeUndefined()
+	})
+
+	it('can be forgotten for one speaker, when its position can no longer be known', () => {
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240)
+		store.forgetPosition('A')
+		expect(store.progress(asDevice(speaker('PAUSED_PLAYBACK')))).toBeUndefined()
+	})
+})
+
+describe('track progress when the play state changes', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+		vi.setSystemTime(1_000_000)
+	})
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
+	const secondsLater = (seconds: number): void => {
+		vi.setSystemTime(1_000_000 + seconds * 1000)
+	}
+	const positionOf = (store: DeviceStateStore, device: ReturnType<typeof fakeDevice>): number | undefined =>
+		store.progress(asDevice(device))?.position
+
+	it('stops where the track was paused, instead of going back to where it was last read', () => {
+		const device = fakeDevice('A')
+		device.CurrentTransportState = 'PLAYING'
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240, true)
+
+		secondsLater(30)
+		expect(positionOf(store, device)).toBe(90)
+
+		secondsLater(40)
+		device.CurrentTransportState = 'PAUSED_PLAYBACK'
+		expect(positionOf(store, device)).toBe(100)
+
+		secondsLater(100)
+		expect(positionOf(store, device)).toBe(100)
+	})
+
+	it('carries on from where it was paused, without counting the time it was paused for', () => {
+		const device = fakeDevice('A')
+		device.CurrentTransportState = 'PLAYING'
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240, true)
+
+		secondsLater(40)
+		device.CurrentTransportState = 'PAUSED_PLAYBACK'
+		expect(positionOf(store, device)).toBe(100)
+
+		// Ten minutes later, when it is played again
+		secondsLater(40 + 600)
+		device.CurrentTransportState = 'PLAYING'
+		expect(positionOf(store, device)).toBe(100)
+
+		secondsLater(40 + 600 + 10)
+		expect(positionOf(store, device)).toBe(110)
+	})
+
+	it('does not count time as played from a reading which was taken while paused', () => {
+		const device = fakeDevice('A')
+		device.CurrentTransportState = 'PAUSED_PLAYBACK'
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240, false)
+
+		secondsLater(30)
+		device.CurrentTransportState = 'PLAYING'
+		expect(positionOf(store, device)).toBe(60)
+
+		secondsLater(40)
+		expect(positionOf(store, device)).toBe(70)
+	})
+
+	it('keeps counting while the state stays the same', () => {
+		const device = fakeDevice('A')
+		device.CurrentTransportState = 'PLAYING'
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240, true)
+
+		for (const seconds of [10, 20, 30]) {
+			secondsLater(seconds)
+			expect(positionOf(store, device)).toBe(60 + seconds)
+		}
+	})
+
+	it('never goes past the end of the track after a pause and a long wait', () => {
+		const device = fakeDevice('A')
+		device.CurrentTransportState = 'PLAYING'
+		const store = new DeviceStateStore()
+		store.setPosition('A', 200, 240, true)
+
+		secondsLater(20)
+		device.CurrentTransportState = 'PAUSED_PLAYBACK'
+		expect(positionOf(store, device)).toBe(220)
+		secondsLater(100_000)
+		expect(positionOf(store, device)).toBe(220)
+	})
+})
+
+describe('track positions which could not be read', () => {
+	const speaker = (): ReturnType<typeof fakeDevice> => {
+		const device = fakeDevice('A')
+		device.CurrentTransportState = 'PAUSED_PLAYBACK'
+		return device
+	}
+
+	it('are kept for one failed reading, as a speaker may just have been slow', () => {
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240, false)
+		store.missPosition('A')
+		expect(store.progress(asDevice(speaker()))).toBeDefined()
+	})
+
+	it('are forgotten after two in a row, as the position can then no longer be trusted', () => {
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240, false)
+		store.missPosition('A')
+		store.missPosition('A')
+		expect(store.progress(asDevice(speaker()))).toBeUndefined()
+	})
+
+	it('start being counted again after a reading which worked', () => {
+		const store = new DeviceStateStore()
+		store.setPosition('A', 60, 240, false)
+		store.missPosition('A')
+		store.setPosition('A', 61, 240, false)
+		store.missPosition('A')
+		expect(store.progress(asDevice(speaker()))).toBeDefined()
+	})
+
+	it('are not counted for a speaker with no position to lose', () => {
+		const store = new DeviceStateStore()
+		expect(() => store.missPosition('A')).not.toThrow()
+	})
+})

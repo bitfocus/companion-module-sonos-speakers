@@ -121,3 +121,21 @@ export function shrinkToFit(source: RawImage, maxSide: number): RawImage {
 	const height = Math.max(1, Math.round(source.height * scale))
 	return { width, height, data: scaleToCover(source, width, height) }
 }
+
+/** A darker copy of RGBA pixels, `brightness` being 1 for as they were and 0 for black. The transparency is kept. */
+export function dimPixels(pixels: Uint8Array, brightness: number): Buffer {
+	const dimmed = Buffer.from(pixels)
+	for (let i = 0; i < dimmed.length; i += 4) {
+		dimmed[i] = Math.round(dimmed[i] * brightness)
+		dimmed[i + 1] = Math.round(dimmed[i + 1] * brightness)
+		dimmed[i + 2] = Math.round(dimmed[i + 2] * brightness)
+	}
+	return dimmed
+}
+
+/** RGBA pixels as a PNG file */
+export function encodePng(pixels: Uint8Array, width: number, height: number): Buffer {
+	const file = new pngjs.PNG({ width, height })
+	file.data = Buffer.from(pixels)
+	return pngjs.PNG.sync.write(file)
+}

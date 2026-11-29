@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
 	clearQueue,
 	failed,
+	formatClock,
 	formatDuration,
 	getOptBool,
 	getOptInt,
@@ -117,5 +118,27 @@ describe('clearQueue', () => {
 		const { device, remove } = deviceWithQueue(undefined)
 		await clearQueue(device)
 		expect(remove).toHaveBeenCalledOnce()
+	})
+})
+
+describe('formatClock', () => {
+	it.each([
+		[0, '0:00'],
+		[5, '0:05'],
+		[65, '1:05'],
+		[600, '10:00'],
+		[3599, '59:59'],
+		[3600, '1:00:00'],
+		[3725, '1:02:05'],
+	])('shows %s seconds as %s', (seconds, expected) => {
+		expect(formatClock(seconds)).toBe(expected)
+	})
+
+	it('drops the part of a second, as a clock does', () => {
+		expect(formatClock(59.9)).toBe('0:59')
+	})
+
+	it('never shows a time below zero', () => {
+		expect(formatClock(-3)).toBe('0:00')
 	})
 })

@@ -4,6 +4,7 @@ import { GetEqActions } from './actions-eq.js'
 import { GetGroupActions } from './actions-groups.js'
 import { GetLibraryActions } from './actions-library.js'
 import { GetPlaybackActions } from './actions-playback.js'
+import { GetProgressActions } from './actions-progress.js'
 import type { SonosContext } from './sonos-context.js'
 import { failed, getOptSeconds } from './action-utils.js'
 import { DevicePicker, FadePicker, MutedPicker, VolumePicker } from './choices.js'
@@ -221,6 +222,7 @@ export function GetActionsList(ctx: SonosContext): AllActionDefs {
 	return {
 		...actions,
 		...GetPlaybackActions(ctx),
+		...GetProgressActions(ctx),
 		...GetLibraryActions(ctx),
 		...GetGroupActions(ctx),
 		...GetEqActions(ctx),

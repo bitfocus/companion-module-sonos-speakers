@@ -1,4 +1,5 @@
 import type { SonosDevice, SonosManager } from '@svrooij/sonos'
+import { parseDuration } from './action-utils.js'
 
 export type RepeatState = 'off' | 'all' | 'one'
 
@@ -14,6 +15,31 @@ export interface Track {
 	Album?: string
 	AlbumArtUri?: string
 }
+
+/** How far through the track playing in a group is */
+export interface TrackProgress {
+	/** Seconds from the start of the track */
+	position: number
+	/** Seconds the track lasts */
+	duration: number
+	/** Seconds still to play */
+	remaining: number
+	/** From 0 at the start to 1 at the end */
+	fraction: number
+}
+
+/** Where a speaker said the track was, and when */
+interface TrackPosition {
+	seconds: number
+	duration: number
+	/** When `seconds` was true */
+	readAt: number
+	/** Whether the track was playing from `readAt` on. Not known when it was not said, and then taken from the first look. */
+	playing: boolean | undefined
+}
+
+/** After this many readings in a row which failed, the last position is no longer trusted */
+const MAX_MISSED_POSITION_READS = 2
 
 /** State read directly from a speaker, used when it has not been delivered by an event (yet) */
 interface PolledDeviceState {
@@ -35,12 +61,69 @@ export class DeviceStateStore {
 	private readonly tracks = new Map<string, Track>()
 	private readonly polledAt = new Map<string, number>()
 	private readonly eventAt = new Map<string, number>()
+	private readonly positions = new Map<string, TrackPosition>()
+	private readonly missedReads = new Map<string, number>()
 
 	public clear(): void {
 		this.polled.clear()
 		this.tracks.clear()
 		this.polledAt.clear()
 		this.eventAt.clear()
+		this.positions.clear()
+		this.missedReads.clear()
+	}
+
+	/** Record where the track playing on a coordinator is, as just read from it */
+	public setPosition(uuid: string, seconds: number, duration: number, playing?: boolean): void {
+		this.positions.set(uuid, { seconds, duration, readAt: Date.now(), playing })
+		this.missedReads.delete(uuid)
+	}
+
+	/** Forget the position, for when the track has no length or the position can no longer be known */
+	public forgetPosition(uuid: string): void {
+		this.positions.delete(uuid)
+		this.missedReads.delete(uuid)
+	}
+
+	/**
+	 * A reading of the position did not work. The last position is kept, as the speaker may only have been slow,
+	 * but not after several in a row, as it would then be worked out from a position which is long out of date.
+	 */
+	public missPosition(uuid: string): void {
+		if (!this.positions.has(uuid)) return
+		const missed = (this.missedReads.get(uuid) ?? 0) + 1
+		if (missed >= MAX_MISSED_POSITION_READS) this.forgetPosition(uuid)
+		else this.missedReads.set(uuid, missed)
+	}
+
+	/**
+	 * How far through its track the group the device is in has got.
+	 * Speakers do not report the position as it moves, so it is read now and then, and worked out in between
+	 * while the track is playing. Unknown for a track with no length, such as a radio stream.
+	 */
+	public progress(device: SonosDevice): TrackProgress | undefined {
+		const coordinator = device.Coordinator
+		const known = this.positions.get(coordinator.Uuid)
+		if (!known || !(known.duration > 0)) return undefined
+
+		const now = Date.now()
+		const playing = this.transportState(device) === 'PLAYING'
+		// The position is worked out from how the track has been going since it was last pinned down. If it was not
+		// said, it is taken to have been going as it is now.
+		const wasPlaying = known.playing ?? playing
+		const position = Math.min(known.duration, known.seconds + (wasPlaying ? (now - known.readAt) / 1000 : 0))
+
+		// When playing starts or stops it is pinned down again, at the position it has just got to. Otherwise
+		// pausing would take it back to where it was last read, and playing again would count the time paused.
+		if (known.playing !== playing) {
+			this.positions.set(coordinator.Uuid, { ...known, seconds: position, readAt: now, playing })
+		}
+		return {
+			position,
+			duration: known.duration,
+			remaining: known.duration - position,
+			fraction: position / known.duration,
+		}
 	}
 
 	public setTrack(uuid: string, track: Track | undefined): void {
@@ -151,6 +234,41 @@ function isTrack(value: unknown): value is Track {
 	return typeof value === 'object' && value !== null
 }
 
+/**
+ * Note where the track playing on a coordinator is, from what the speaker said. A track with no length has no
+ * position, so any is forgotten. A reading which failed is a different matter, see `missPosition`.
+ */
+function recordPosition(
+	state: DeviceStateStore,
+	device: SonosDevice,
+	info: { TrackDuration?: string; RelTime?: string } | undefined,
+): void {
+	const duration = parseDuration(String(info?.TrackDuration ?? ''))
+	if (duration > 0) {
+		const playing = state.transportState(device) === 'PLAYING'
+		state.setPosition(device.Uuid, parseDuration(String(info?.RelTime ?? '')), duration, playing)
+	} else {
+		state.forgetPosition(device.Uuid)
+	}
+}
+
+/** Read only where the track is, for the speakers which are the coordinator of a group */
+export async function pollPositions(manager: SonosManager, state: DeviceStateStore): Promise<void> {
+	await Promise.all(
+		manager.Devices.map(async (device) => {
+			if (!device.IsCoordinator) {
+				state.forgetPosition(device.Uuid)
+				return
+			}
+			try {
+				recordPosition(state, device, await device.AVTransportService.GetPositionInfo())
+			} catch {
+				state.missPosition(device.Uuid)
+			}
+		}),
+	)
+}
+
 /** Read the state of every speaker directly. Returns true when something changed since the last poll. */
 export async function pollDevices(manager: SonosManager, state: DeviceStateStore): Promise<boolean> {
 	let changed = false
@@ -181,6 +299,11 @@ export async function pollDevices(manager: SonosManager, state: DeviceStateStore
 				trackUri: positionInfo?.TrackURI,
 			}
 			if (state.setPolled(device.Uuid, next)) changed = true
+
+			// This is not part of what is compared to see whether anything changed, as it changes all the time
+			if (!isCoordinator) state.forgetPosition(device.Uuid)
+			else if (position.status === 'fulfilled') recordPosition(state, device, position.value)
+			else state.missPosition(device.Uuid)
 
 			if (isCoordinator && positionInfo) {
 				const meta: unknown = positionInfo.TrackMetaData

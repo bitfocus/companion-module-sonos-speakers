@@ -8,6 +8,7 @@ Control Sonos speakers on your network. Pick any one Sonos speaker from the list
 - Queue: play a queue track, clear the queue, remove the current track, switch to the queue
 - Inputs: line-in, TV (soundbars), load a stream URI
 - Favourites and radio: play a Sonos favourite or TuneIn radio station (loaded when the module connects, use _Refresh favourites, stations and alarms_ after changing them)
+- Track progress: Track time display (choose what the progress buttons of a speaker show: time left, time played, length or percent, or cycle through them)
 - Volume: set/adjust volume (both with an optional fade time in seconds), mute, ramp volume, group volume, group mute
 - Grouping: join group, leave group, party mode, transfer playback
 - Alarms: enable/disable, snooze
@@ -15,13 +16,14 @@ Control Sonos speakers on your network. Pick any one Sonos speaker from the list
 
 **Feedbacks**
 
-- Playing, paused, stopped, muted, volume, repeat mode, shuffle, grouped, group coordinator, album art (shows the cover of what is playing as the button picture)
+- Playing, paused, stopped, muted, volume, repeat mode, shuffle, grouped, group coordinator, album art (shows the cover of what is playing as the button picture, with text drawn over it, dimmed while paused or stopped), track progress bar (a bar which fills as the track plays, with the time left, time played, length or percent as the text), track information (sets the text of a button to the track, album or artist)
 
 **Variables** (per speaker)
 
 - `name`, `group`, `group_members`, `is_coordinator`
 - `volume` (number), `volume_text`, `muted`, `state`
 - `repeat`, `shuffle`
+- `position`, `duration`, `remaining` (e.g. `-2:55`) and `progress` (number 0-100) of the current track. Empty for a stream, which has no length
 - `streamUri`, `track_title`, `track_artist`, `track_album`, `album_art`
 
 Variables can be used in expressions and in action options, for example to build buttons that show the current track.

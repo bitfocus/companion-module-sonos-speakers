@@ -93,6 +93,15 @@ export function formatDuration(totalSeconds: number): string {
 	return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
+/** Convert a number of seconds to a clock time, such as `3:07`, or `1:02:05` from an hour on. Any part of a second is dropped. */
+export function formatClock(totalSeconds: number): string {
+	const secs = Math.max(0, Math.floor(totalSeconds))
+	const h = Math.floor(secs / 3600)
+	const m = Math.floor((secs % 3600) / 60)
+	const s = String(secs % 60).padStart(2, '0')
+	return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
+}
+
 /** Parse a Sonos `h:mm:ss` time into seconds. Returns 0 when it cannot be parsed. */
 export function parseDuration(value: string): number {
 	const parts = value.split(':').map(Number)

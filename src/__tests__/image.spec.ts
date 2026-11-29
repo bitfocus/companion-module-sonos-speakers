@@ -1,7 +1,15 @@
 import jpeg from 'jpeg-js'
 import pngjs from 'pngjs'
 import { describe, expect, it } from 'vitest'
-import { MAX_IMAGE_SIDE, decodeImage, scaleToCover, shrinkToFit, type RawImage } from '../image.js'
+import {
+	MAX_IMAGE_SIDE,
+	decodeImage,
+	dimPixels,
+	encodePng,
+	scaleToCover,
+	shrinkToFit,
+	type RawImage,
+} from '../image.js'
 
 /** An image made of the given pixels, left to right then top to bottom */
 function image(width: number, height: number, pixels: [number, number, number, number][]): RawImage {
@@ -138,5 +146,39 @@ describe('shrinkToFit', () => {
 
 	it('never makes a side less than one pixel', () => {
 		expect(shrinkToFit(solid(1000, 2), 10)).toMatchObject({ width: 10, height: 1 })
+	})
+})
+
+describe('dimPixels', () => {
+	it('darkens the colours and keeps the transparency', () => {
+		const dimmed = dimPixels(Buffer.from([200, 100, 50, 255, 0, 80, 255, 128]), 0.5)
+		expect(Array.from(dimmed)).toEqual([100, 50, 25, 255, 0, 40, 128, 128])
+	})
+
+	it('leaves the original pixels as they were', () => {
+		const original = Buffer.from([200, 100, 50, 255])
+		dimPixels(original, 0.5)
+		expect(Array.from(original)).toEqual([200, 100, 50, 255])
+	})
+
+	it('goes to black at 0 and changes nothing at 1', () => {
+		expect(Array.from(dimPixels(Buffer.from([9, 8, 7, 255]), 0))).toEqual([0, 0, 0, 255])
+		expect(Array.from(dimPixels(Buffer.from([9, 8, 7, 255]), 1))).toEqual([9, 8, 7, 255])
+	})
+})
+
+describe('encodePng', () => {
+	it('makes a PNG which reads back as the same picture', () => {
+		const pixels = Buffer.from([...RED, ...BLUE, ...WHITE, ...BLACK])
+		const decoded = decodeImage(encodePng(pixels, 2, 2))
+
+		expect(decoded).toMatchObject({ width: 2, height: 2 })
+		expect(Array.from(decoded?.data ?? [])).toEqual(Array.from(pixels))
+	})
+
+	it('does not change the pixels it is given', () => {
+		const pixels = Buffer.from([...RED])
+		encodePng(pixels, 1, 1)
+		expect(Array.from(pixels)).toEqual([...RED])
 	})
 })

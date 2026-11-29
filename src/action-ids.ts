@@ -23,6 +23,9 @@ export const ActionId = {
 	SwitchToTv: 'switch_to_tv',
 	LoadStreamUri: 'load_stream_uri',
 
+	// Track progress
+	ProgressView: 'progress_view',
+
 	// Volume
 	Mute: 'mute',
 	Volume: 'volume',

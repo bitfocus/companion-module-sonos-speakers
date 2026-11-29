@@ -87,12 +87,15 @@ describe('now playing button', () => {
 		expect(preset.steps[0].down[0]).toMatchObject({ actionId: 'play_pause', options: { device: 'B', mode: 'toggle' } })
 	})
 
-	it('shows the album art of its own speaker, and names the speaker', () => {
+	it('shows the album art of its own speaker, with no text over it while it is playing', () => {
 		const preset = nowPlaying().presets['now_playing_B']
 		if (preset?.type !== 'simple') throw new Error('expected a simple preset')
 
-		expect(preset.feedbacks[0]).toMatchObject({ feedbackId: 'album_art', options: { device: 'B' } })
-		expect(preset.style.text).toBe('Office')
+		expect(preset.feedbacks[0]).toMatchObject({
+			feedbackId: 'album_art',
+			options: { device: 'B', dim: true, name_without_art: true },
+		})
+		expect(preset.style.text).toBe('')
 	})
 
 	it('shows when playback is paused or stopped, without covering the art', () => {
@@ -119,5 +122,115 @@ describe('now playing button', () => {
 		const { presets } = nowPlaying('A')
 		expect(presets).toHaveProperty('now_playing_A')
 		expect(presets).not.toHaveProperty('now_playing_B')
+	})
+})
+
+describe('track progress button', () => {
+	const progress = (controlOnly?: string) => {
+		const [sections, presets] = GetPresetsList(fakeContext([kitchen, office], { controlOnly }))
+		return { sections, presets }
+	}
+
+	it('shows the progress of its own speaker, with the time left as its text', () => {
+		const preset = progress().presets['progress_B']
+		if (preset?.type !== 'simple') throw new Error('expected a simple preset')
+
+		expect(preset.feedbacks).toHaveLength(1)
+		expect(preset.feedbacks[0]).toMatchObject({
+			feedbackId: 'track_progress',
+			options: { device: 'B', show_time: true },
+		})
+		// The feedback sets the text, so there is none of its own to get in the way
+		expect(preset.style.text).toBe('')
+	})
+
+	it('cycles what its speaker shows when it is pressed', () => {
+		const preset = progress().presets['progress_B']
+		if (preset?.type !== 'simple') throw new Error('expected a simple preset')
+
+		expect(preset.steps[0].down).toHaveLength(1)
+		expect(preset.steps[0].down[0]).toMatchObject({
+			actionId: 'progress_view',
+			options: { device: 'B', mode: 'cycle' },
+		})
+	})
+
+	it('shows what the cycle has reached', () => {
+		const preset = progress().presets['progress_B']
+		if (preset?.type !== 'simple') throw new Error('expected a simple preset')
+		expect(preset.feedbacks[0]).toMatchObject({ options: { view: 'cycle' } })
+	})
+
+	it('is in the playback section of its speaker', () => {
+		const playback = progress()
+			.sections.find((s) => s.id === 'device_B')
+			?.definitions.find((d) => d.id === 'playback_B')
+		expect(playback && 'presets' in playback ? playback.presets : []).toContain('progress_B')
+	})
+
+	it('is only made for the chosen speaker when the module is set to one', () => {
+		const { presets } = progress('A')
+		expect(presets).toHaveProperty('progress_A')
+		expect(presets).not.toHaveProperty('progress_B')
+	})
+})
+
+describe('play/pause button', () => {
+	const playPause = () => {
+		const preset = GetPresetsList(fakeContext([kitchen, office]))[1]['play_pause_B']
+		if (preset?.type !== 'simple') throw new Error('expected a simple preset')
+		return preset
+	}
+
+	it('shows a play and a pause symbol under the name of the speaker, instead of letters', () => {
+		expect(playPause().style.text).toBe('Office\n▶ ❚❚')
+		expect(playPause().style.text).not.toContain('P/P')
+	})
+
+	it('still toggles playback of its own speaker, and shows the state', () => {
+		expect(playPause().steps[0].down[0]).toMatchObject({
+			actionId: 'play_pause',
+			options: { device: 'B', mode: 'toggle' },
+		})
+		expect(playPause().feedbacks.map((f) => f.feedbackId)).toEqual(['playing', 'paused', 'stopped'])
+	})
+})
+
+describe('track information button', () => {
+	const trackInfo = (controlOnly?: string) => {
+		const [sections, presets] = GetPresetsList(fakeContext([kitchen, office], { controlOnly }))
+		return { sections, presets }
+	}
+
+	it('shows the track and album of its own speaker', () => {
+		const preset = trackInfo().presets['track_info_B']
+		if (preset?.type !== 'simple') throw new Error('expected a simple preset')
+
+		expect(preset.feedbacks).toHaveLength(1)
+		expect(preset.feedbacks[0]).toMatchObject({
+			feedbackId: 'track_info',
+			options: { device: 'B', show: 'track_album' },
+		})
+		// The feedback sets the text
+		expect(preset.style.text).toBe('')
+	})
+
+	it('is only for looking at', () => {
+		const preset = trackInfo().presets['track_info_B']
+		if (preset?.type !== 'simple') throw new Error('expected a simple preset')
+		expect(preset.steps[0].down).toEqual([])
+	})
+
+	it('is in the playback section of its speaker', () => {
+		const playback = trackInfo()
+			.sections.find((s) => s.id === 'device_B')
+			?.definitions.find((d) => d.id === 'playback_B')
+		expect(playback && 'presets' in playback ? playback.presets : []).toContain('track_info_B')
+	})
+
+	it('is only made for the chosen speaker when the module is set to one', () => {
+		const { presets } = trackInfo('A')
+		expect(presets).toHaveProperty('track_info_A')
+		expect(presets).not.toHaveProperty('track_info_B')
 	})
 })

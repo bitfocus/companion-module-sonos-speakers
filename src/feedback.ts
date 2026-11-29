@@ -1,5 +1,9 @@
 import type { SonosDevice } from '@svrooij/sonos'
+import { TRACK_INFO_LABELS, TRACK_INFO_VIEWS, isTrackInfoView, trackInfoText } from './track-info.js'
+import { PROGRESS_VIEWS, PROGRESS_VIEW_LABELS, isProgressView, progressText } from './progress-view.js'
 import { getGroupMembers } from './device-state.js'
+import { encodePng } from './image.js'
+import { PROGRESS_FILL, PROGRESS_TRACK, drawProgressBar, rgbFromNumber } from './progress-bar.js'
 import type { SonosContext } from './sonos-context.js'
 import { DevicePicker, VolumePicker } from './choices.js'
 import {
@@ -18,6 +22,9 @@ const TransportState = {
 	Stopped: 'STOPPED',
 } as const
 
+/** The size of the picture of a button, for controls which do not say how big theirs is */
+const DEFAULT_PICTURE_SIZE = { width: 72, height: 58 }
+
 export const FeedbackId = {
 	Playing: 'playing',
 	Paused: 'paused',
@@ -29,6 +36,8 @@ export const FeedbackId = {
 	Grouped: 'grouped',
 	Coordinator: 'coordinator',
 	AlbumArt: 'album_art',
+	TrackInfo: 'track_info',
+	Progress: 'track_progress',
 } as const
 
 export type FeedbackId = (typeof FeedbackId)[keyof typeof FeedbackId]
@@ -210,23 +219,118 @@ export function GetFeedbacksList(ctx: SonosContext): AllFeedbackDefs {
 	feedbacks[FeedbackId.AlbumArt] = {
 		name: 'Device album art',
 		type: 'advanced',
-		description: 'Shows the album art of what the speaker is playing as the picture on the button',
-		options: [DevicePicker(devices)],
-		// Only the picture is drawn, so the button's own text and colours stay in charge of everything else
-		affectedProperties: ['imageBuffer'],
+		description:
+			'Shows the album art of what the speaker is playing as the picture on the button. Text on the button is drawn over it.',
+		options: [
+			DevicePicker(devices),
+			{
+				type: 'checkbox',
+				id: 'dim',
+				label: 'Dim the art while paused or stopped',
+				description: 'Makes the text of the button easier to read over the art when nothing is playing',
+				default: true,
+			},
+			{
+				type: 'checkbox',
+				id: 'name_without_art',
+				label: 'Show the speaker name when there is no art',
+				description: 'Sets the text of the button to the name of the speaker, so it is not blank',
+				default: false,
+			},
+		],
+		// The picture, and the text only when there is no art to show and the speaker name was asked for
+		affectedProperties: ['png64', 'pngalignment', 'text'],
 		callback: async (event) => {
 			const device = getDevice(event)
-			// Controls which cannot show an image do not say how big it should be
-			const size = event.image
-			if (!device || !size) return {}
+			if (!device) return {}
 
-			const pixels = await ctx.art.get(ctx.state.track(device)?.AlbumArtUri, size.width, size.height)
-			if (!pixels) return {}
-			return {
-				imageBuffer: pixels,
-				imageBufferEncoding: { pixelFormat: 'RGBA' },
-				imageBufferPosition: { x: 0, y: 0, width: size.width, height: size.height },
+			// Controls which cannot show a buffer do not say how big a picture should be, and use the usual size
+			const size = event.image ?? DEFAULT_PICTURE_SIZE
+			const transport = ctx.state.transportState(device)
+			const dimmed =
+				event.options.dim !== false && (transport === TransportState.Paused || transport === TransportState.Stopped)
+
+			const png = await ctx.art.getPng(ctx.state.track(device)?.AlbumArtUri, size.width, size.height, dimmed)
+			if (png) return { png64: png, pngalignment: 'center:center' }
+			return event.options.name_without_art === true ? { text: device.Name } : {}
+		},
+	}
+
+	feedbacks[FeedbackId.TrackInfo] = {
+		name: 'Track information',
+		type: 'advanced',
+		description:
+			'Sets the text of the button to the track, album or artist of what the speaker is playing. Shows the name of the speaker when there is nothing to show.',
+		options: [
+			DevicePicker(devices),
+			{
+				type: 'dropdown',
+				id: 'show',
+				label: 'Show',
+				default: 'track_album',
+				choices: TRACK_INFO_VIEWS.map((view) => ({ id: view, label: TRACK_INFO_LABELS[view] })),
+			},
+		],
+		affectedProperties: ['text'],
+		callback: (event) => {
+			const device = getDevice(event)
+			if (!device) return {}
+
+			// Buttons made before there was a choice have none, and show the track and album
+			const view = isTrackInfoView(event.options.show) ? event.options.show : 'track_album'
+			return { text: trackInfoText(view, ctx.state.track(device), device.Name) }
+		},
+	}
+	feedbacks[FeedbackId.Progress] = {
+		name: 'Track progress bar',
+		type: 'advanced',
+		description:
+			'Draws a bar as the picture of the button, filling as the track plays, and can show the time left, the time played, the length or the percent as its text. Empty for a track with no length, such as a radio stream.',
+		options: [
+			DevicePicker(devices),
+			{ type: 'colorpicker', id: 'fill', label: 'Bar colour', default: PROGRESS_FILL },
+			{ type: 'colorpicker', id: 'track', label: 'Colour of the rest of the bar', default: PROGRESS_TRACK },
+			{
+				type: 'dropdown',
+				id: 'view',
+				label: 'What the text shows',
+				description:
+					'Follow the choice made by pressing the button (see the Track time display action), or always show one thing',
+				default: 'cycle',
+				choices: [
+					{ id: 'cycle', label: 'As chosen with the button' },
+					...PROGRESS_VIEWS.map((view) => ({ id: view, label: PROGRESS_VIEW_LABELS[view] })),
+				],
+			},
+			{
+				type: 'checkbox',
+				id: 'show_time',
+				label: 'Show the time left as the button text',
+				default: true,
+			},
+		],
+		affectedProperties: ['png64', 'pngalignment', 'text'],
+		callback: async (event) => {
+			const device = getDevice(event)
+			if (!device) return {}
+
+			const size = event.image ?? DEFAULT_PICTURE_SIZE
+			const colors = {
+				fill: rgbFromNumber(typeof event.options.fill === 'number' ? event.options.fill : PROGRESS_FILL),
+				track: rgbFromNumber(typeof event.options.track === 'number' ? event.options.track : PROGRESS_TRACK),
+				background: { r: 0, g: 0, b: 0 },
 			}
+			const progress = ctx.state.progress(device)
+			const pixels = drawProgressBar(size.width, size.height, progress?.fraction ?? 0, colors)
+			const picture = {
+				png64: encodePng(pixels, size.width, size.height).toString('base64'),
+				pngalignment: 'center:center' as const,
+			}
+
+			if (event.options.show_time === false) return picture
+			// Buttons made before there was a choice have none, and follow the button
+			const view = isProgressView(event.options.view) ? event.options.view : ctx.progressView.get(device.Uuid)
+			return { ...picture, text: progressText(view, progress) }
 		},
 	}
 
