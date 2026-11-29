@@ -10,7 +10,22 @@ While developing the module, by using `yarn dev` the compiler will be run in wat
 
 Package the module with `yarn package`. Requires Node 26.
 
+## Testing
+
+Run the tests with `yarn test`, or `yarn test:watch` to re-run them while developing. `yarn test:coverage` also prints a coverage report. The tests use [Vitest](https://vitest.dev) and fake speakers, so they do not need a Sonos system. They live in `src/__tests__` and are not included in the built module.
+
 ## Changes
+
+### v2.1.0
+
+- Volume fade: Set Volume and Adjust Volume have a new **Fade time (seconds)** option, so the volume changes gradually over the time you choose. Leave it at 0 for the previous instant change, which is also what existing buttons keep doing. Starting another volume change on the same speaker stops a fade in progress, and so does a change made in the Sonos app or on the speaker, as long as the speaker's updates reach Companion. Speakers with a fixed volume (such as a Sonos Port) say so instead of trying to fade
+- New **Create presets and variables for** setting. Choose a single speaker to only get its presets and variables, or leave it on All speakers. Actions can still target every speaker, so grouping keeps working. The list of speakers is filled in once the module has connected, so save the settings and reopen them to choose
+- Album art on buttons: a new **Device album art** feedback shows the cover of what a speaker is playing as the button's picture, and each speaker has a new **Now playing** preset which uses it and toggles play/pause. The cover is the picture of the button, so text is drawn over it. The Now playing button shows only the cover while playing, and dims it and writes PAUSED or STOPPED over it otherwise. The feedback can dim the cover while paused or stopped, and can show the speaker name instead when there is no cover. Covers are downloaded once, scaled to the button and kept for a while. Only PNG and JPEG covers are shown. Covers are only fetched from the speakers and from public web addresses, never from this computer or other machines on the local network, and are limited in size
+- Track progress: new variables per speaker for how far into the track it is (`position`), how long the track is (`duration`), the time left (`remaining`, e.g. `-2:55`) and how far through it is as a number (`progress`, 0-100). A new **Track progress bar** feedback draws a bar as the picture of a button, filling as the track plays, and shows a time as the button text. Each speaker has a new **Track progress** preset which uses it, and pressing the button cycles what the text shows: the time left, the time played, the length of the track and the percent played. That is set by the new **Track time display** action, which can also be set to one of them. It is kept for each speaker, so all the progress buttons of a speaker which follow it change together. The feedback can instead be set to always show one thing, for a button of each. Speakers do not report the position as it moves, so it is read when the status is read and when the track or play state changes, and worked out in between, which keeps the bar and time moving smoothly even with the default 5 second refresh. Radio streams have no length, so they have no progress
+- Track information: a new **Track information** feedback sets the text of a button to the track and album of what a speaker is playing, or the track and artist, the track, the album or the artist, and shows the name of the speaker when there is nothing to show. Each speaker has a new **Track and album** preset which uses it
+- The play/pause preset now shows a play and a pause symbol under the name of the speaker, instead of P/P
+- Fix Load Stream URI taking a grouped speaker out of its group. The stream is now loaded on the group's coordinator
+- Add a test suite (Vitest, run with `yarn test`) covering the actions, feedbacks, presets, variables, configuration, upgrade scripts, speaker state, polling, album art, images and the module itself
 
 ### v2.0.2
 

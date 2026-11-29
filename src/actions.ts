@@ -4,8 +4,10 @@ import { GetEqActions } from './actions-eq.js'
 import { GetGroupActions } from './actions-groups.js'
 import { GetLibraryActions } from './actions-library.js'
 import { GetPlaybackActions } from './actions-playback.js'
+import { GetProgressActions } from './actions-progress.js'
 import type { SonosContext } from './sonos-context.js'
-import { DevicePicker, MutedPicker, VolumePicker } from './choices.js'
+import { failed, getOptSeconds } from './action-utils.js'
+import { DevicePicker, FadePicker, MutedPicker, VolumePicker } from './choices.js'
 import type { CompanionActionEvent, CompanionInputFieldNumber } from '@companion-module/base'
 import type { ActionDefs, AllActionDefs } from './types.js'
 
@@ -133,25 +135,27 @@ export function GetActionsList(ctx: SonosContext): AllActionDefs {
 	}
 	actions[ActionId.Volume] = {
 		name: 'Set Volume',
-		options: [DevicePicker(devices), VolumePicker()],
+		description: 'Set the volume of a speaker, optionally fading to it over a number of seconds',
+		options: [DevicePicker(devices), VolumePicker(), FadePicker()],
 		callback: async (action) => {
 			const device = getDevice(action)
 			if (device) {
-				await device.SetVolume(getOptInt(action, 'volume')).catch((e) => {
-					throw new Error(`Sonos: Set volume failed: ${e}`)
-				})
+				await ctx.fader
+					.fade(device, getOptInt(action, 'volume'), getOptSeconds(action, 'fade'))
+					.catch(failed('Set volume'))
 			}
 		},
 	}
 	actions[ActionId.VolumeDelta] = {
 		name: 'Adjust Volume',
-		options: [DevicePicker(devices), VolumeDeltaPicker()],
+		description: 'Raise or lower the volume of a speaker, optionally fading over a number of seconds',
+		options: [DevicePicker(devices), VolumeDeltaPicker(), FadePicker()],
 		callback: async (action) => {
 			const device = getDevice(action)
 			if (device) {
-				await device.SetRelativeVolume(getOptInt(action, 'delta')).catch((e) => {
-					throw new Error(`Sonos: Adjust volume failed: ${e}`)
-				})
+				await ctx.fader
+					.fadeBy(device, getOptInt(action, 'delta'), getOptSeconds(action, 'fade'))
+					.catch(failed('Adjust volume'))
 			}
 		},
 	}
@@ -189,7 +193,8 @@ export function GetActionsList(ctx: SonosContext): AllActionDefs {
 		callback: async (action) => {
 			const streamUri = optString(action, 'streamUri')
 			const streamMetadata = optString(action, 'streamMetadata')
-			const device = getDevice(action)
+			// A group plays what its coordinator plays: loading a stream on another member would take it out of the group
+			const device = getDevice(action)?.Coordinator
 			if (device) {
 				if (streamMetadata) {
 					await device.AVTransportService.SetAVTransportURI({
@@ -217,6 +222,7 @@ export function GetActionsList(ctx: SonosContext): AllActionDefs {
 	return {
 		...actions,
 		...GetPlaybackActions(ctx),
+		...GetProgressActions(ctx),
 		...GetLibraryActions(ctx),
 		...GetGroupActions(ctx),
 		...GetEqActions(ctx),

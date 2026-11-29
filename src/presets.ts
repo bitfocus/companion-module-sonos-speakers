@@ -1,5 +1,7 @@
 import type { SonosDevice } from '@svrooij/sonos'
 import { ActionId, PlayPauseToggle } from './actions.js'
+import { selectDevices } from './device-state.js'
+import { PROGRESS_FILL, PROGRESS_TRACK } from './progress-bar.js'
 import { FeedbackId, VolumeComparitor } from './feedback.js'
 import {
 	combineRgb,
@@ -13,6 +15,10 @@ import type { ActionsSchema, ModuleTypes } from './types.js'
 type Preset = CompanionSimplePresetDefinition<ModuleTypes>
 type PresetFeedback = Preset['feedbacks'][number]
 type PresetAction = Preset['steps'][number]['down'][number]
+
+/** The symbols on the play/pause button */
+const PLAY_SYMBOL = '▶'
+const PAUSE_SYMBOL = '❚❚'
 
 const WHITE = combineRgb(255, 255, 255)
 const BLACK = combineRgb(0, 0, 0)
@@ -51,6 +57,63 @@ function VolumeDelta(device: SonosDevice, delta: number): Preset {
 	)
 }
 
+/** A button which toggles playback and shows the album art of what is playing, with the speaker's name over it */
+function nowPlaying(device: SonosDevice): Preset {
+	const { Name: name, Uuid: uuid } = device
+	// No text while it is playing, so only the art shows. The art is dimmed while paused or stopped, and the
+	// state is written over it. Without any art, the name of the speaker takes its place.
+	const button_ = button(
+		`${name} Now playing`,
+		'',
+		ActionId.PlayPause,
+		{ device: uuid, mode: PlayPauseToggle.Toggle },
+		[
+			{ feedbackId: FeedbackId.AlbumArt, options: { device: uuid, dim: true, name_without_art: true } },
+			{
+				feedbackId: FeedbackId.Paused,
+				style: { text: `${name}\nPAUSED`, color: combineRgb(255, 255, 0) },
+				options: { device: uuid },
+			},
+			{
+				feedbackId: FeedbackId.Stopped,
+				style: { text: `${name}\nSTOPPED`, color: combineRgb(255, 80, 80) },
+				options: { device: uuid },
+			},
+		],
+	)
+	return { ...button_, style: { ...button_.style, size: '14' } }
+}
+
+/** A button which shows the track and album of what a speaker is playing. It is only for looking at. */
+function trackInfo(device: SonosDevice): Preset {
+	return {
+		name: `${device.Name} Track and album`,
+		type: 'simple',
+		// The text is set by the feedback
+		style: { text: '', size: 'auto', color: WHITE, bgcolor: BLACK },
+		feedbacks: [{ feedbackId: FeedbackId.TrackInfo, options: { device: device.Uuid, show: 'track_album' } }],
+		steps: [{ down: [], up: [] }],
+	}
+}
+
+/** A button which shows how far through its track a speaker is, and a time which pressing it changes */
+function trackProgress(device: SonosDevice): Preset {
+	return {
+		name: `${device.Name} Track progress`,
+		type: 'simple',
+		// The text is set by the feedback, along with the bar behind it
+		style: { text: '', size: '18', color: WHITE, bgcolor: BLACK, alignment: 'center:top' },
+		feedbacks: [
+			{
+				feedbackId: FeedbackId.Progress,
+				options: { device: device.Uuid, fill: PROGRESS_FILL, track: PROGRESS_TRACK, show_time: true, view: 'cycle' },
+			},
+		],
+		// Pressing it moves on to the next thing to show: the time left, the time played, the length or the percent
+		steps: [{ down: [{ actionId: ActionId.ProgressView, options: { device: device.Uuid, mode: 'cycle' } }], up: [] }],
+	}
+}
+
 function activeStyle(): { bgcolor: number; color: number } {
 	return { bgcolor: combineRgb(0, 255, 0), color: BLACK }
 }
@@ -68,15 +131,21 @@ export function GetPresetsList(ctx: SonosContext): Presets {
 	const presets: CompanionPresetDefinitions<ModuleTypes> = {}
 	const sections: CompanionPresetSection<ModuleTypes>[] = []
 
-	ctx.manager.Devices.forEach((device) => {
+	const shownDevices = selectDevices(ctx.manager, ctx.controlOnly)
+
+	shownDevices.forEach((device) => {
 		const id = (name: string): string => `${name}_${device.Uuid}`
 		const uuid = device.Uuid
 		const name = device.Name
 
 		// Playback
+		presets[id('now_playing')] = nowPlaying(device)
+		presets[id('progress')] = trackProgress(device)
+		presets[id('track_info')] = trackInfo(device)
 		presets[id('play_pause')] = button(
 			`${name} Play/Pause`,
-			`${name} P/P`,
+			// A play and a pause symbol, under the name of the speaker
+			`${name}\n${PLAY_SYMBOL} ${PAUSE_SYMBOL}`,
 			ActionId.PlayPause,
 			{
 				device: uuid,
@@ -179,7 +248,18 @@ export function GetPresetsList(ctx: SonosContext): Presets {
 					id: id('playback'),
 					type: 'simple',
 					name: 'Playback',
-					presets: ['play_pause', 'stop', 'next', 'previous', 'repeat', 'shuffle', 'sleep_30'].map(id),
+					presets: [
+						'now_playing',
+						'progress',
+						'track_info',
+						'play_pause',
+						'stop',
+						'next',
+						'previous',
+						'repeat',
+						'shuffle',
+						'sleep_30',
+					].map(id),
 				},
 				{
 					id: id('volume'),
@@ -198,7 +278,7 @@ export function GetPresetsList(ctx: SonosContext): Presets {
 	})
 
 	// Favourites and radio stations are shown for the first speaker, the speaker can be changed after adding the button
-	const firstDevice = ctx.manager.Devices[0]
+	const firstDevice = shownDevices[0]
 	if (firstDevice) {
 		const favouriteIds: string[] = []
 		ctx.favourites.forEach((item, i) => {

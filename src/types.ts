@@ -1,5 +1,7 @@
 import type { CompanionActionDefinitions, CompanionFeedbackDefinitions, InstanceTypes } from '@companion-module/base'
 import type { DeviceConfig } from './config.js'
+import type { ProgressView } from './progress-view.js'
+import type { TrackInfoView } from './track-info.js'
 
 type OnOffToggleMode = 'on' | 'off' | 'toggle'
 type Device = { device: string }
@@ -26,10 +28,13 @@ export type ActionsSchema = {
 	switch_to_tv: { options: Device }
 	load_stream_uri: { options: Device & { streamUri: string; streamMetadata: string; autoplay: boolean } }
 
+	// Track progress
+	progress_view: { options: Device & { mode?: 'cycle' | ProgressView } }
+
 	// Volume
 	mute: { options: Device & { muted: 'toggle' | 'mute' | 'unmute' } }
-	volume: { options: Device & { volume: number } }
-	volume_delta: { options: Device & { delta: number } }
+	volume: { options: Device & { volume: number; fade?: number } }
+	volume_delta: { options: Device & { delta: number; fade?: number } }
 	ramp_volume: { options: Device & { volume: number } }
 	group_volume: { options: Device & { volume: number } }
 	group_volume_delta: { options: Device & { delta: number } }
@@ -75,6 +80,12 @@ export type FeedbacksSchema = {
 	shuffle: { type: 'boolean'; options: Device }
 	grouped: { type: 'boolean'; options: Device }
 	coordinator: { type: 'boolean'; options: Device }
+	album_art: { type: 'advanced'; options: Device & { dim?: boolean; name_without_art?: boolean } }
+	track_info: { type: 'advanced'; options: Device & { show?: TrackInfoView } }
+	track_progress: {
+		type: 'advanced'
+		options: Device & { fill?: number; track?: number; show_time?: boolean; view?: 'cycle' | ProgressView }
+	}
 }
 
 /** Variables are created for every speaker, with its uuid in the id */
@@ -91,12 +102,15 @@ export type VariablesSchema = {
 			| 'track_album'
 			| 'album_art'
 			| 'repeat'
+			| 'position'
+			| 'duration'
+			| 'remaining'
 			| 'group_members' as `device.${string}.${K}`
 	]: string
 } & {
 	[K in 'volume_fixed' | 'muted' | 'shuffle' | 'is_coordinator' as `device.${string}.${K}`]: boolean
 } & {
-	[K in 'volume' as `device.${string}.${K}`]: number | undefined
+	[K in 'volume' | 'progress' as `device.${string}.${K}`]: number | undefined
 }
 
 export interface ModuleTypes extends InstanceTypes {

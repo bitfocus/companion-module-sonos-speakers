@@ -30,6 +30,20 @@ export function getOptInt<O extends CompanionOptionValues>(
 	return Math.round(val)
 }
 
+/** A time in seconds from an optional number option. Missing (eg on actions saved before the option existed) means 0. */
+export function getOptSeconds<O extends CompanionOptionValues>(
+	action: CompanionActionEvent<O>,
+	key: keyof O & string,
+): number {
+	const raw = action.options[key]
+	if (raw === undefined || raw === null || raw === '') return 0
+	const val = Number(raw)
+	if (isNaN(val) || val < 0) {
+		throw new Error(`Invalid option '${key}'`)
+	}
+	return val
+}
+
 export function getOptString<O extends CompanionOptionValues>(
 	action: CompanionActionEvent<O>,
 	key: keyof O & string,
@@ -77,6 +91,15 @@ export function formatDuration(totalSeconds: number): string {
 	const m = Math.floor((secs % 3600) / 60)
 	const s = secs % 60
 	return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+/** Convert a number of seconds to a clock time, such as `3:07`, or `1:02:05` from an hour on. Any part of a second is dropped. */
+export function formatClock(totalSeconds: number): string {
+	const secs = Math.max(0, Math.floor(totalSeconds))
+	const h = Math.floor(secs / 3600)
+	const m = Math.floor((secs % 3600) / 60)
+	const s = String(secs % 60).padStart(2, '0')
+	return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
 }
 
 /** Parse a Sonos `h:mm:ss` time into seconds. Returns 0 when it cannot be parsed. */
