@@ -65,12 +65,12 @@ function nowPlaying(device: SonosDevice): Preset {
 			// Only the text changes, so the art stays visible
 			{
 				feedbackId: FeedbackId.Paused,
-				style: { text: `${name}\\nPAUSED`, color: combineRgb(255, 255, 0) },
+				style: { text: `${name}\nPAUSED`, color: combineRgb(255, 255, 0) },
 				options: { device: uuid },
 			},
 			{
 				feedbackId: FeedbackId.Stopped,
-				style: { text: `${name}\\nSTOPPED`, color: combineRgb(255, 80, 80) },
+				style: { text: `${name}\nSTOPPED`, color: combineRgb(255, 80, 80) },
 				options: { device: uuid },
 			},
 		],

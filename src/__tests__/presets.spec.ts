@@ -101,6 +101,8 @@ describe('now playing button', () => {
 
 		const overlays = preset.feedbacks.filter((f) => f.feedbackId === 'paused' || f.feedbackId === 'stopped')
 		expect(overlays.map((f) => f.feedbackId)).toEqual(['paused', 'stopped'])
+		// The state goes on a second line, using a real line break rather than the characters backslash and n
+		expect(overlays.map((f) => (f.style as { text: string }).text)).toEqual(['Office\nPAUSED', 'Office\nSTOPPED'])
 		for (const overlay of overlays) {
 			expect(overlay.style).toHaveProperty('text')
 			expect(overlay.style).not.toHaveProperty('bgcolor')
