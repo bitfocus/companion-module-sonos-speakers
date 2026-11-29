@@ -23,6 +23,21 @@ import type { LibTrack } from './sonos-context.js'
 
 export { UpgradeScripts } from './upgrades.js'
 
+/**
+ * The feedbacks to recheck when a speaker joins or leaves a group. Besides the grouping itself, the track,
+ * play state and play mode of a speaker are read from its group's coordinator, so they come from another speaker.
+ */
+const GROUP_CHANGE_FEEDBACKS = [
+	FeedbackId.Grouped,
+	FeedbackId.Coordinator,
+	FeedbackId.Playing,
+	FeedbackId.Paused,
+	FeedbackId.Stopped,
+	FeedbackId.Repeat,
+	FeedbackId.Shuffle,
+	FeedbackId.AlbumArt,
+] as const
+
 /** The event listener address which was detected automatically */
 let autoListenerHost: string | undefined
 
@@ -274,11 +289,11 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		device.Events.on(SonosEvents.GroupName, () => {
 			if (this.context) this.setPresetDefinitions(...GetPresetsList(this.context))
 			refresh()
-			this.checkFeedbacks(FeedbackId.Grouped, FeedbackId.Coordinator)
+			this.checkFeedbacks(...GROUP_CHANGE_FEEDBACKS)
 		})
 		device.Events.on(SonosEvents.Coordinator, () => {
 			refresh()
-			this.checkFeedbacks(FeedbackId.Grouped, FeedbackId.Coordinator)
+			this.checkFeedbacks(...GROUP_CHANGE_FEEDBACKS)
 		})
 		// Fired for any AVTransport change, which includes changes of the play mode (repeat and shuffle)
 		device.Events.on(SonosEvents.AVTransport, () => {

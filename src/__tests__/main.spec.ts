@@ -315,12 +315,25 @@ describe('network interface for speaker updates', () => {
 	})
 })
 
+const GROUP_CHANGE_FEEDBACKS = [
+	'grouped',
+	'coordinator',
+	'playing',
+	'paused',
+	'stopped',
+	'repeat',
+	'shuffle',
+	'album_art',
+]
+
 describe('speaker updates', () => {
 	it.each([
 		[SonosEvents.Volume, ['volume']],
 		[SonosEvents.Mute, ['mute']],
 		[SonosEvents.CurrentTransportState, ['playing', 'paused', 'stopped']],
-		[SonosEvents.Coordinator, ['grouped', 'coordinator']],
+		// Joining or leaving a group changes which speaker the track, play state and play mode are read from
+		[SonosEvents.Coordinator, GROUP_CHANGE_FEEDBACKS],
+		[SonosEvents.GroupName, GROUP_CHANGE_FEEDBACKS],
 	])('redraws the matching feedbacks on a %s event', async (event, feedbacks) => {
 		const device = sonosDevice('A', 'Kitchen')
 		const module = await start([device])
