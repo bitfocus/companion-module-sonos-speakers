@@ -134,7 +134,7 @@ describe('album art feedback', () => {
 	/** A speaker playing a track with the given album art address */
 	const playing = (artUrl: string | undefined, download = vi.fn().mockResolvedValue(cover())) => {
 		const device = fakeDevice('A', 'Kitchen')
-		const ctx = fakeContext([device], { art: new AlbumArtService(download) })
+		const ctx = fakeContext([device], { art: new AlbumArtService(download, { trustedHosts: () => ['192.168.1.20'] }) })
 		ctx.state.setTrack('A', { Title: 'Song', AlbumArtUri: artUrl })
 		return { ctx, device, download }
 	}
@@ -182,7 +182,9 @@ describe('album art feedback', () => {
 		const coordinator = fakeDevice('A', 'Kitchen')
 		const member = fakeDevice('B', 'Office')
 		member.Coordinator = coordinator
-		const ctx = fakeContext([coordinator, member], { art: new AlbumArtService(async () => cover()) })
+		const ctx = fakeContext([coordinator, member], {
+			art: new AlbumArtService(async () => cover(), { trustedHosts: () => ['192.168.1.20'] }),
+		})
 		ctx.state.setTrack('A', { AlbumArtUri: ART_URL })
 
 		const result = await runAdvancedFeedback(ctx, FeedbackId.AlbumArt, { device: 'B' })

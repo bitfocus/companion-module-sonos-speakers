@@ -1,7 +1,7 @@
 import jpeg from 'jpeg-js'
 import pngjs from 'pngjs'
 import { describe, expect, it } from 'vitest'
-import { MAX_IMAGE_SIDE, decodeImage, scaleToCover, type RawImage } from '../image.js'
+import { MAX_IMAGE_SIDE, decodeImage, scaleToCover, shrinkToFit, type RawImage } from '../image.js'
 
 /** An image made of the given pixels, left to right then top to bottom */
 function image(width: number, height: number, pixels: [number, number, number, number][]): RawImage {
@@ -105,5 +105,38 @@ describe('decodeImage', () => {
 		huge.writeUInt32BE(MAX_IMAGE_SIDE + 1, 16)
 		huge.writeUInt32BE(MAX_IMAGE_SIDE + 1, 20)
 		expect(decodeImage(huge)).toBeUndefined()
+	})
+})
+
+describe('shrinkToFit', () => {
+	const solid = (width: number, height: number): RawImage => ({
+		width,
+		height,
+		data: Uint8Array.from(Array.from({ length: width * height }, () => RED).flat()),
+	})
+
+	it('makes the longest side the size given, keeping the shape of the picture', () => {
+		const small = shrinkToFit(solid(400, 200), 100)
+		expect(small).toMatchObject({ width: 100, height: 50 })
+		expect(small.data).toHaveLength(100 * 50 * 4)
+	})
+
+	it('shrinks a tall picture by its height', () => {
+		expect(shrinkToFit(solid(200, 400), 100)).toMatchObject({ width: 50, height: 100 })
+	})
+
+	it('keeps the colours', () => {
+		const small = shrinkToFit(solid(64, 64), 8)
+		expect(pixelAt(small.data, 0)).toEqual(RED)
+		expect(pixelAt(small.data, 63)).toEqual(RED)
+	})
+
+	it('returns a picture which is already small enough as it is', () => {
+		const picture = solid(40, 30)
+		expect(shrinkToFit(picture, 100)).toBe(picture)
+	})
+
+	it('never makes a side less than one pixel', () => {
+		expect(shrinkToFit(solid(1000, 2), 10)).toMatchObject({ width: 10, height: 1 })
 	})
 })

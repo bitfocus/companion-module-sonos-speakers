@@ -124,7 +124,11 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 			manager,
 			state: this.state,
 			controlOnly: this.controlOnly,
-			art: new AlbumArtService(undefined, { log: (message) => this.log('debug', message) }),
+			art: new AlbumArtService(undefined, {
+				log: (message) => this.log('debug', message),
+				// Covers of the tracks the speakers play are served by the speakers themselves
+				trustedHosts: () => manager.Devices.map((d) => d.Host).filter((host): host is string => Boolean(host)),
+			}),
 			fader: new VolumeFader(),
 			favourites: [],
 			radioStations: [],

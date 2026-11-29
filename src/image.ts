@@ -2,7 +2,9 @@ import jpeg from 'jpeg-js'
 import pngjs from 'pngjs'
 
 /** The longest side of an image which is read. Album art is small, so anything bigger is not worth the memory. */
-export const MAX_IMAGE_SIDE = 4096
+export const MAX_IMAGE_SIDE = 2048
+/** The longest side of an image which is kept. Buttons are far smaller, so this leaves room for the biggest. */
+export const MAX_CACHED_SIDE = 512
 /** The most pixels of a JPEG which are read, in megapixels */
 const MAX_JPEG_MEGAPIXELS = 25
 const MAX_JPEG_MEMORY_MB = 256
@@ -104,4 +106,18 @@ export function scaleToCover(source: RawImage, width: number, height: number): B
 		}
 	}
 	return out
+}
+
+/**
+ * Shrink an image, keeping its shape, so that its longest side is no more than `maxSide`.
+ * Returns the image itself when it is small enough already.
+ */
+export function shrinkToFit(source: RawImage, maxSide: number): RawImage {
+	const longest = Math.max(source.width, source.height)
+	if (longest <= maxSide) return source
+
+	const scale = maxSide / longest
+	const width = Math.max(1, Math.round(source.width * scale))
+	const height = Math.max(1, Math.round(source.height * scale))
+	return { width, height, data: scaleToCover(source, width, height) }
 }
