@@ -16,6 +16,7 @@ import { FeedbackId, GetFeedbacksList } from './feedback.js'
 import { GetPresetsList } from './presets.js'
 import { AlbumArtService } from './album-art.js'
 import { ProgressViewStore } from './progress-view.js'
+import { withTimeout } from './timeout.js'
 import { InitVariables, updateProgressVariables, updateVariables } from './variables.js'
 import { VolumeFader } from './volume-fade.js'
 import { InstanceBase, InstanceStatus, type SomeCompanionConfigField } from '@companion-module/base'
@@ -45,6 +46,14 @@ const POLL_SOON_DELAY_MS = 300
 /** How often the progress of the tracks which are playing is moved on */
 const PROGRESS_INTERVAL_MS = 1000
 
+/** How long connecting to the speaker is given before it counts as failed */
+const CONNECT_TIMEOUT_MS = 30_000
+/** How long to wait before connecting again. Each failure in a row waits this much longer, up to the maximum. */
+const RECONNECT_STEP_MS = 10_000
+const RECONNECT_MAX_MS = 30_000
+/** After this many readings in a row which no speaker answered, the connection is reported as failed */
+const MAX_UNANSWERED_POLLS = 2
+
 /** The event listener address which was detected automatically */
 let autoListenerHost: string | undefined
 
@@ -63,6 +72,12 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 	private pollingGeneration: number | undefined
 	/** Set when something changed during a reading, which that reading may not have seen. It is then repeated. */
 	private pollAgain: { positionsOnly: boolean } | undefined
+	/** Connects again after connecting has failed */
+	private reconnectTimer: NodeJS.Timeout | undefined
+	/** How many times connecting has failed in a row */
+	private failedConnects = 0
+	/** How many readings in a row no speaker has answered */
+	private unansweredPolls = 0
 	private readonly reportedSubscriptionErrors = new Set<string>()
 	/** Uuid of the only speaker to create presets and variables for, undefined for all speakers */
 	private controlOnly: string | undefined
@@ -90,6 +105,12 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 	}
 
 	private startConnecting(config: DeviceConfig): void {
+		// Asked for by the user, so earlier failures do not count towards how long to wait
+		this.failedConnects = 0
+		this.runConnect(config)
+	}
+
+	private runConnect(config: DeviceConfig): void {
 		this.connect(config).catch((e) => {
 			this.log('error', `Failed to connect: ${e}`)
 			this.updateStatus(InstanceStatus.UnknownError, `Failed to connect: ${e}`)
@@ -105,6 +126,7 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		this.state = new DeviceStateStore()
 		this.reportedSubscriptionErrors.clear()
 		this.context = undefined
+		this.unansweredPolls = 0
 		// Use a fresh manager, so event handlers of the previous one cannot fire into the new state
 		this.manager = new SonosManager()
 		const manager = this.manager
@@ -120,13 +142,26 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 			return
 		}
 
+		// Set once this attempt has been given up on, as the library may still finish connecting afterwards
+		let abandoned = false
 		try {
-			await manager.InitializeFromDevice(speaker.host, speaker.port)
+			const initialised = manager.InitializeFromDevice(speaker.host, speaker.port)
+			initialised.then(
+				() => {
+					if (abandoned) manager.CancelSubscription()
+				},
+				() => {},
+			)
+			await withTimeout(initialised, CONNECT_TIMEOUT_MS)
+			// Throws when the speaker listed no speakers, which can happen while it is still starting up
+			void manager.Devices
 		} catch (e) {
+			abandoned = true
 			if (generation !== this.generation) return
 
 			this.stopManager()
 			this.updateStatus(InstanceStatus.ConnectionFailure, `Load manager failed: ${e}`)
+			this.scheduleReconnect(config, generation)
 			return
 		}
 		if (generation !== this.generation) {
@@ -139,6 +174,7 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 			return
 		}
 
+		this.failedConnects = 0
 		this.updateStatus(InstanceStatus.Ok)
 
 		// Read the current state of the speakers, as events only report changes
@@ -190,6 +226,26 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		this.startProgressTimer(generation)
 	}
 
+	/** Try connecting again later, as the speaker may have been switched off or still starting up */
+	private scheduleReconnect(config: DeviceConfig, generation: number): void {
+		const delay = Math.min(RECONNECT_STEP_MS * ++this.failedConnects, RECONNECT_MAX_MS)
+		this.log('debug', `Connecting again in ${delay / 1000} seconds`)
+		this.reconnectTimer = setTimeout(() => {
+			this.reconnectTimer = undefined
+			if (generation === this.generation) this.runConnect(config)
+		}, delay)
+	}
+
+	/** Report when the speakers stop answering, and when they answer again */
+	private noteAnswered(answered: boolean): void {
+		if (answered) {
+			if (this.unansweredPolls >= MAX_UNANSWERED_POLLS) this.updateStatus(InstanceStatus.Ok)
+			this.unansweredPolls = 0
+		} else if (++this.unansweredPolls === MAX_UNANSWERED_POLLS) {
+			this.updateStatus(InstanceStatus.ConnectionFailure, 'No speaker is answering')
+		}
+	}
+
 	/** Choose the network interface the speakers send their updates to. The listener is shared by the whole process. */
 	private applyListenerHost(selected: string | undefined): void {
 		const listener = SonosEventListener.DefaultInstance
@@ -229,12 +285,14 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		// Whether a progress is being shown now, as a reading may find that there is none any more
 		const hadProgress = this.hasProgress()
 
+		// Only a full reading says whether the speakers are answering, as that is the regular one
 		const reading = positionsOnly
-			? pollPositions(this.manager, this.state).then(() => false)
+			? pollPositions(this.manager, this.state).then(() => ({ changed: false, answered: undefined }))
 			: pollDevices(this.manager, this.state)
 		reading
-			.then((changed) => {
+			.then(({ changed, answered }) => {
 				if (generation !== this.generation) return
+				if (answered !== undefined) this.noteAnswered(answered)
 				if (changed) {
 					updateVariables(this, this.manager, this.state, this.controlOnly)
 					this.checkAllFeedbacks()
@@ -351,6 +409,10 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 		if (this.pollSoonTimer) {
 			clearTimeout(this.pollSoonTimer)
 			this.pollSoonTimer = undefined
+		}
+		if (this.reconnectTimer) {
+			clearTimeout(this.reconnectTimer)
+			this.reconnectTimer = undefined
 		}
 		this.pollAgain = undefined
 		try {

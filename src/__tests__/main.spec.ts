@@ -23,7 +23,11 @@ vi.mock('@svrooij/sonos', async (importOriginal) => {
 	sonos.listener.UpdateSettings = vi.fn()
 
 	class FakeSonosManager {
-		public readonly Devices = sonos.devices
+		// Like the real manager, which throws when it has not found any speakers
+		public get Devices() {
+			if (sonos.devices.length === 0) throw new Error('No Devices available!')
+			return sonos.devices
+		}
 		public readonly CancelSubscription = vi.fn()
 		public readonly InitializeFromDevice = vi.fn(async (): Promise<boolean> => {
 			if (sonos.initError) throw sonos.initError
@@ -195,6 +199,167 @@ describe('connecting', () => {
 
 		expect(module.log).toHaveBeenCalledWith('warn', expect.stringContaining('Failed to load favourites'))
 		expect(sectionIds(module)).toEqual(['device_A'])
+	})
+})
+
+describe('when connecting fails', () => {
+	/** Start the module against a speaker which cannot be reached, with the time controlled by the test */
+	async function startUnreachable(): Promise<Module> {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+		sonos.initError = new Error('unreachable')
+		const module = createModule()
+		await module.instance.init(config())
+		await vi.advanceTimersByTimeAsync(0)
+		return module
+	}
+
+	it('tries again, waiting longer each time, up to 30 seconds', async () => {
+		await startUnreachable()
+		expect(connectionAttempts()).toBe(1)
+
+		for (const [wait, attempts] of [
+			[10_000, 2],
+			[20_000, 3],
+			[30_000, 4],
+			[30_000, 5],
+		]) {
+			await vi.advanceTimersByTimeAsync(wait - 1)
+			expect(connectionAttempts()).toBe(attempts - 1)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(connectionAttempts()).toBe(attempts)
+		}
+	})
+
+	it('connects once the speaker answers, and then stops trying', async () => {
+		const module = await startUnreachable()
+
+		sonos.initError = undefined
+		sonos.devices.push(sonosDevice('A', 'Kitchen'))
+		await vi.advanceTimersByTimeAsync(10_000)
+		await connected(module)
+
+		expect(module.call('updateStatus').mock.lastCall).toEqual([InstanceStatus.Ok, null])
+		await vi.advanceTimersByTimeAsync(120_000)
+		expect(connectionAttempts()).toBe(2)
+	})
+
+	it('also tries again when the speaker answers without listing any speakers', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+		const module = createModule()
+		await module.instance.init(config())
+		await vi.advanceTimersByTimeAsync(0)
+
+		expect(module.call('updateStatus').mock.lastCall?.[0]).toBe(InstanceStatus.ConnectionFailure)
+		await vi.advanceTimersByTimeAsync(10_000)
+		expect(connectionAttempts()).toBe(2)
+	})
+
+	it('gives up on an attempt which gets no answer, and tries again', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+		let finishLate: (ok: boolean) => void = () => {}
+		sonos.initResults.push(new Promise<boolean>((resolve) => (finishLate = resolve)))
+		const module = createModule()
+		await module.instance.init(config())
+		const abandoned = connectedManager()
+
+		await vi.advanceTimersByTimeAsync(30_000)
+		expect(module.call('updateStatus').mock.lastCall?.[0]).toBe(InstanceStatus.ConnectionFailure)
+
+		// The speaker answers after all, which must not leave the module listening through the abandoned manager
+		abandoned.CancelSubscription.mockClear()
+		finishLate(true)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(abandoned.CancelSubscription).toHaveBeenCalled()
+
+		await vi.advanceTimersByTimeAsync(10_000)
+		expect(connectionAttempts()).toBe(2)
+	})
+
+	it('does not try again after the module is destroyed', async () => {
+		const module = await startUnreachable()
+
+		await module.instance.destroy()
+		await vi.advanceTimersByTimeAsync(120_000)
+		expect(connectionAttempts()).toBe(1)
+	})
+
+	it('starts again from the shortest wait when the settings are changed', async () => {
+		const module = await startUnreachable()
+		await vi.advanceTimersByTimeAsync(10_000)
+
+		await module.instance.configUpdated(config({ host: '10.0.0.6' }))
+		await vi.advanceTimersByTimeAsync(10_000)
+		// Two from before, one for the new settings and one retry of those
+		expect(connectionAttempts()).toBe(4)
+	})
+})
+
+describe('losing the speakers after connecting', () => {
+	/** Every request for the status of a speaker, to change how it answers */
+	const statusRequests = (device: TestDevice): ReturnType<typeof vi.fn>[] => [
+		device.AVTransportService.GetTransportInfo,
+		device.AVTransportService.GetTransportSettings,
+		device.AVTransportService.GetPositionInfo,
+		device.RenderingControlService.GetVolume,
+		device.RenderingControlService.GetMute,
+		device.RenderingControlService.GetOutputFixed,
+	]
+	const refuse = (device: TestDevice): void => {
+		for (const request of statusRequests(device)) request.mockRejectedValue(new Error('unreachable'))
+	}
+	const neverAnswer = (device: TestDevice): void => {
+		for (const request of statusRequests(device)) request.mockReturnValue(new Promise(() => {}))
+	}
+	const status = (module: Module): unknown => module.call('updateStatus').mock.lastCall?.[0]
+
+	async function startPolled(devices: TestDevice[]): Promise<Module> {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+		return start(devices, { pollInterval: 5 })
+	}
+
+	it('reports a connection failure after two readings in a row which no speaker answered', async () => {
+		const device = sonosDevice('A', 'Kitchen')
+		const module = await startPolled([device])
+		refuse(device)
+
+		await vi.advanceTimersByTimeAsync(5000)
+		expect(status(module)).toBe(InstanceStatus.Ok)
+		await vi.advanceTimersByTimeAsync(5000)
+		expect(status(module)).toBe(InstanceStatus.ConnectionFailure)
+	})
+
+	it('reports it for speakers which never answer, rather than waiting for them', async () => {
+		const device = sonosDevice('A', 'Kitchen')
+		const module = await startPolled([device])
+		neverAnswer(device)
+
+		await vi.advanceTimersByTimeAsync(60_000)
+		expect(status(module)).toBe(InstanceStatus.ConnectionFailure)
+	})
+
+	it('stays OK while any speaker answers', async () => {
+		const gone = sonosDevice('A', 'Kitchen')
+		const module = await startPolled([gone, sonosDevice('B', 'Office')])
+		refuse(gone)
+
+		await vi.advanceTimersByTimeAsync(30_000)
+		expect(status(module)).toBe(InstanceStatus.Ok)
+	})
+
+	it('goes back to OK when a speaker answers again, saying each change once', async () => {
+		const device = sonosDevice('A', 'Kitchen')
+		const module = await startPolled([device])
+		module.call('updateStatus').mockClear()
+		refuse(device)
+		await vi.advanceTimersByTimeAsync(30_000)
+
+		device.RenderingControlService.GetVolume.mockResolvedValue({ CurrentVolume: 20 })
+		await vi.advanceTimersByTimeAsync(15_000)
+
+		expect(module.call('updateStatus').mock.calls.map(([state]) => state as unknown)).toEqual([
+			InstanceStatus.ConnectionFailure,
+			InstanceStatus.Ok,
+		])
 	})
 })
 
