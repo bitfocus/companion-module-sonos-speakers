@@ -16,7 +16,7 @@ import { FeedbackId, GetFeedbacksList } from './feedback.js'
 import { GetPresetsList } from './presets.js'
 import { AlbumArtService } from './album-art.js'
 import { ProgressViewStore } from './progress-view.js'
-import { withTimeout } from './timeout.js'
+import { LimitSonosRequests } from './request-timeout.js'
 import { InitVariables, updateProgressVariables, updateVariables } from './variables.js'
 import { VolumeFader } from './volume-fade.js'
 import { InstanceBase, InstanceStatus, type SomeCompanionConfigField } from '@companion-module/base'
@@ -46,13 +46,14 @@ const POLL_SOON_DELAY_MS = 300
 /** How often the progress of the tracks which are playing is moved on */
 const PROGRESS_INTERVAL_MS = 1000
 
-/** How long connecting to the speaker is given before it counts as failed */
-const CONNECT_TIMEOUT_MS = 30_000
 /** How long to wait before connecting again. Each failure in a row waits this much longer, up to the maximum. */
 const RECONNECT_STEP_MS = 10_000
 const RECONNECT_MAX_MS = 30_000
 /** After this many readings in a row which no speaker answered, the connection is reported as failed */
 const MAX_UNANSWERED_POLLS = 2
+
+// Otherwise a speaker which never answers would be waited for indefinitely
+LimitSonosRequests()
 
 /** The event listener address which was detected automatically */
 let autoListenerHost: string | undefined
@@ -142,21 +143,11 @@ export default class ControllerInstance extends InstanceBase<ModuleTypes> {
 			return
 		}
 
-		// Set once this attempt has been given up on, as the library may still finish connecting afterwards
-		let abandoned = false
 		try {
-			const initialised = manager.InitializeFromDevice(speaker.host, speaker.port)
-			initialised.then(
-				() => {
-					if (abandoned) manager.CancelSubscription()
-				},
-				() => {},
-			)
-			await withTimeout(initialised, CONNECT_TIMEOUT_MS)
+			await manager.InitializeFromDevice(speaker.host, speaker.port)
 			// Throws when the speaker listed no speakers, which can happen while it is still starting up
 			void manager.Devices
 		} catch (e) {
-			abandoned = true
 			if (generation !== this.generation) return
 
 			this.stopManager()

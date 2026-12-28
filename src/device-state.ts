@@ -1,6 +1,5 @@
 import type { SonosDevice, SonosManager } from '@svrooij/sonos'
 import { parseDuration } from './action-utils.js'
-import { withTimeout } from './timeout.js'
 
 export type RepeatState = 'off' | 'all' | 'one'
 
@@ -41,9 +40,6 @@ interface TrackPosition {
 
 /** After this many readings in a row which failed, the last position is no longer trusted */
 const MAX_MISSED_POSITION_READS = 2
-
-/** How long a speaker is given to answer a request for its status */
-const READ_TIMEOUT_MS = 10_000
 
 /** State read directly from a speaker, used when it has not been delivered by an event (yet) */
 interface PolledDeviceState {
@@ -265,7 +261,7 @@ export async function pollPositions(manager: SonosManager, state: DeviceStateSto
 				return
 			}
 			try {
-				recordPosition(state, device, await withTimeout(device.AVTransportService.GetPositionInfo(), READ_TIMEOUT_MS))
+				recordPosition(state, device, await device.AVTransportService.GetPositionInfo())
 			} catch {
 				state.missPosition(device.Uuid)
 			}
@@ -291,14 +287,13 @@ export async function pollDevices(manager: SonosManager, state: DeviceStateStore
 			const rendering = device.RenderingControlService
 			const isCoordinator = device.IsCoordinator
 
-			const read = async <T>(request: Promise<T>): Promise<T> => withTimeout(request, READ_TIMEOUT_MS)
 			const [info, settings, position, volume, mute, fixed] = await Promise.allSettled([
-				isCoordinator ? read(transport.GetTransportInfo()) : undefined,
-				isCoordinator ? read(transport.GetTransportSettings()) : undefined,
-				isCoordinator ? read(transport.GetPositionInfo()) : undefined,
-				read(rendering.GetVolume({ InstanceID: 0, Channel: 'Master' })),
-				read(rendering.GetMute({ InstanceID: 0, Channel: 'Master' })),
-				read(rendering.GetOutputFixed()),
+				isCoordinator ? transport.GetTransportInfo() : undefined,
+				isCoordinator ? transport.GetTransportSettings() : undefined,
+				isCoordinator ? transport.GetPositionInfo() : undefined,
+				rendering.GetVolume({ InstanceID: 0, Channel: 'Master' }),
+				rendering.GetMute({ InstanceID: 0, Channel: 'Master' }),
+				rendering.GetOutputFixed(),
 			])
 			// The transport requests of a group member go to the coordinator, so only these say whether this speaker answered
 			if ([volume, mute, fixed].some((r) => r.status === 'fulfilled')) answered = true
