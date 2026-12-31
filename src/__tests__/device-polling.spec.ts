@@ -28,7 +28,7 @@ describe('pollDevices', () => {
 	it('reads the status of a speaker into the store', async () => {
 		const device = pollableDevice('A')
 		const state = new DeviceStateStore()
-		const changed = await pollDevices(fakeManager([device]), state)
+		const { changed } = await pollDevices(fakeManager([device]), state)
 
 		expect(changed).toBe(true)
 		expect(state.volume(asDevice(device))).toBe(35)
@@ -44,11 +44,11 @@ describe('pollDevices', () => {
 		const manager = fakeManager([device])
 		const state = new DeviceStateStore()
 
-		expect(await pollDevices(manager, state)).toBe(true)
-		expect(await pollDevices(manager, state)).toBe(false)
+		expect((await pollDevices(manager, state)).changed).toBe(true)
+		expect((await pollDevices(manager, state)).changed).toBe(false)
 
 		device.RenderingControlService.GetVolume.mockResolvedValue({ CurrentVolume: 36 })
-		expect(await pollDevices(manager, state)).toBe(true)
+		expect((await pollDevices(manager, state)).changed).toBe(true)
 	})
 
 	it('reports a changed track', async () => {
@@ -61,7 +61,7 @@ describe('pollDevices', () => {
 			TrackURI: 'x-file:song',
 			TrackMetaData: { Title: 'Another song' },
 		})
-		expect(await pollDevices(manager, state)).toBe(true)
+		expect((await pollDevices(manager, state)).changed).toBe(true)
 		expect(state.track(asDevice(device))).toEqual({ Title: 'Another song' })
 	})
 
@@ -70,7 +70,7 @@ describe('pollDevices', () => {
 		device.RenderingControlService.GetVolume.mockRejectedValue(new Error('timeout'))
 		const state = new DeviceStateStore()
 
-		await expect(pollDevices(fakeManager([device]), state)).resolves.toBe(true)
+		await expect(pollDevices(fakeManager([device]), state)).resolves.toMatchObject({ changed: true })
 		expect(state.volume(asDevice(device))).toBeUndefined()
 		expect(state.muted(asDevice(device))).toBe(true)
 	})
@@ -99,7 +99,38 @@ describe('pollDevices', () => {
 	})
 
 	it('has nothing to do without speakers', async () => {
-		expect(await pollDevices(fakeManager([]), new DeviceStateStore())).toBe(false)
+		expect(await pollDevices(fakeManager([]), new DeviceStateStore())).toEqual({ changed: false, answered: false })
+	})
+
+	it('says a speaker answered when any part of its own status could be read', async () => {
+		const device = pollableDevice('A')
+		device.RenderingControlService.GetVolume.mockRejectedValue(new Error('timeout'))
+		expect((await pollDevices(fakeManager([device]), new DeviceStateStore())).answered).toBe(true)
+	})
+
+	it('says a coordinator answered when only its playback status could be read', async () => {
+		const device = pollableDevice('A')
+		for (const request of Object.values(device.RenderingControlService)) {
+			request.mockRejectedValue(new Error('fault'))
+		}
+		expect((await pollDevices(fakeManager([device]), new DeviceStateStore())).answered).toBe(true)
+	})
+
+	it('says no speaker answered when none of the requests to the speakers themselves worked', async () => {
+		const coordinator = pollableDevice('A')
+		const member = pollableDevice('B')
+		member.Coordinator = coordinator
+		member.IsCoordinator = false
+		for (const device of [coordinator, member]) {
+			device.RenderingControlService.GetVolume.mockRejectedValue(new Error('unreachable'))
+			device.RenderingControlService.GetMute.mockRejectedValue(new Error('unreachable'))
+			device.RenderingControlService.GetOutputFixed.mockRejectedValue(new Error('unreachable'))
+		}
+		for (const request of Object.values(coordinator.AVTransportService)) {
+			request.mockRejectedValue(new Error('unreachable'))
+		}
+		const { answered } = await pollDevices(fakeManager([coordinator, member]), new DeviceStateStore())
+		expect(answered).toBe(false)
 	})
 })
 
@@ -144,7 +175,7 @@ describe('pollDevices and the position in the track', () => {
 	it('copes with a speaker which does not report a position', async () => {
 		const device = pollableDevice('A')
 		const state = new DeviceStateStore()
-		await expect(pollDevices(fakeManager([device]), state)).resolves.toBe(true)
+		await expect(pollDevices(fakeManager([device]), state)).resolves.toMatchObject({ changed: true })
 		expect(state.progress(asDevice(device))).toBeUndefined()
 	})
 
@@ -156,7 +187,7 @@ describe('pollDevices and the position in the track', () => {
 		await pollDevices(manager, state)
 
 		device.AVTransportService.GetPositionInfo.mockResolvedValue(reading('0:01:10', '0:04:00'))
-		expect(await pollDevices(manager, state)).toBe(false)
+		expect((await pollDevices(manager, state)).changed).toBe(false)
 		expect(state.progress(asDevice(device))?.position).toBe(70)
 	})
 
