@@ -269,9 +269,17 @@ export async function pollPositions(manager: SonosManager, state: DeviceStateSto
 	)
 }
 
-/** Read the state of every speaker directly. Returns true when something changed since the last poll. */
-export async function pollDevices(manager: SonosManager, state: DeviceStateStore): Promise<boolean> {
+export interface PollResult {
+	/** Something is different from what was known before */
+	changed: boolean
+	/** At least one speaker answered. False when none could be reached, and when there are no speakers. */
+	answered: boolean
+}
+
+/** Read the state of every speaker directly */
+export async function pollDevices(manager: SonosManager, state: DeviceStateStore): Promise<PollResult> {
 	let changed = false
+	let answered = false
 
 	await Promise.all(
 		manager.Devices.map(async (device) => {
@@ -287,6 +295,8 @@ export async function pollDevices(manager: SonosManager, state: DeviceStateStore
 				rendering.GetMute({ InstanceID: 0, Channel: 'Master' }),
 				rendering.GetOutputFixed(),
 			])
+			// The transport requests of a group member go to the coordinator, so only these say whether this speaker answered
+			if ([volume, mute, fixed].some((r) => r.status === 'fulfilled')) answered = true
 			const value = <T>(r: PromiseSettledResult<T>): T | undefined => (r.status === 'fulfilled' ? r.value : undefined)
 
 			const positionInfo = value(position)
@@ -314,5 +324,5 @@ export async function pollDevices(manager: SonosManager, state: DeviceStateStore
 		}),
 	)
 
-	return changed
+	return { changed, answered }
 }

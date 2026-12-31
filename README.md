@@ -16,6 +16,12 @@ Run the tests with `yarn test`, or `yarn test:watch` to re-run them while develo
 
 ## Changes
 
+### v2.1.1
+
+- When connecting fails, such as while a speaker is off or still starting up as Companion starts, the module now tries again by itself: after 10 seconds, then 20, then every 30 seconds
+- The connection status now follows the speakers after connecting. It shows a connection failure when no speaker has answered two status refreshes in a row, and goes back to OK when one does. This needs the status refresh to be turned on
+- A speaker which does not answer is no longer waited for indefinitely: connecting and reading from it give up after 10 seconds, and commands after 30
+
 ### v2.1.0
 
 - Volume fade: Set Volume and Adjust Volume have a new **Fade time (seconds)** option, so the volume changes gradually over the time you choose. Leave it at 0 for the previous instant change, which is also what existing buttons keep doing. Starting another volume change on the same speaker stops a fade in progress, and so does a change made in the Sonos app or on the speaker, as long as the speaker's updates reach Companion. Speakers with a fixed volume (such as a Sonos Port) say so instead of trying to fade
