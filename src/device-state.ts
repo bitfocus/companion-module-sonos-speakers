@@ -295,8 +295,9 @@ export async function pollDevices(manager: SonosManager, state: DeviceStateStore
 				rendering.GetMute({ InstanceID: 0, Channel: 'Master' }),
 				rendering.GetOutputFixed(),
 			])
-			// The transport requests of a group member go to the coordinator, so only these say whether this speaker answered
-			if ([volume, mute, fixed].some((r) => r.status === 'fulfilled')) answered = true
+			// A group member does not ask for the playback status itself, so only its own requests say whether it answered
+			const asked = isCoordinator ? [info, settings, position, volume, mute, fixed] : [volume, mute, fixed]
+			if (asked.some((r) => r.status === 'fulfilled')) answered = true
 			const value = <T>(r: PromiseSettledResult<T>): T | undefined => (r.status === 'fulfilled' ? r.value : undefined)
 
 			const positionInfo = value(position)

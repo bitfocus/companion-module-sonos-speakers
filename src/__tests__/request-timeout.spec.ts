@@ -1,4 +1,4 @@
-import { createServer, type Server, type ServerResponse } from 'node:http'
+import { createServer, request, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { SonosDevice, SonosManager } from '@svrooij/sonos'
@@ -62,6 +62,21 @@ describe('a speaker which accepts connections and never answers', () => {
 		await expect(new SonosManager().InitializeFromDevice('127.0.0.1', port)).rejects.toThrow()
 		await expect.poll(() => open.size).toBe(0)
 	})
+})
+
+describe('a speaker which drops attempts to connect', () => {
+	it('is not waited for longer than one which never answers', async () => {
+		// A name which is never looked up leaves the connection pending, as dropped packets would
+		const pending = request({
+			host: 'speaker.invalid',
+			headers: { SOAPAction: '"urn:schemas-upnp-org:service:RenderingControl:1#GetVolume"' },
+			lookup: () => {},
+		})
+		const failed = new Promise<Error>((resolve) => pending.on('error', resolve))
+		pending.end('body')
+
+		await expect(failed).resolves.toMatchObject({ message: expect.stringContaining('No answer from the speaker') })
+	}, 2000)
 })
 
 describe('a speaker which answers', () => {

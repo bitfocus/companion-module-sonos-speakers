@@ -108,6 +108,14 @@ describe('pollDevices', () => {
 		expect((await pollDevices(fakeManager([device]), new DeviceStateStore())).answered).toBe(true)
 	})
 
+	it('says a coordinator answered when only its playback status could be read', async () => {
+		const device = pollableDevice('A')
+		for (const request of Object.values(device.RenderingControlService)) {
+			request.mockRejectedValue(new Error('fault'))
+		}
+		expect((await pollDevices(fakeManager([device]), new DeviceStateStore())).answered).toBe(true)
+	})
+
 	it('says no speaker answered when none of the requests to the speakers themselves worked', async () => {
 		const coordinator = pollableDevice('A')
 		const member = pollableDevice('B')
@@ -117,6 +125,9 @@ describe('pollDevices', () => {
 			device.RenderingControlService.GetVolume.mockRejectedValue(new Error('unreachable'))
 			device.RenderingControlService.GetMute.mockRejectedValue(new Error('unreachable'))
 			device.RenderingControlService.GetOutputFixed.mockRejectedValue(new Error('unreachable'))
+		}
+		for (const request of Object.values(coordinator.AVTransportService)) {
+			request.mockRejectedValue(new Error('unreachable'))
 		}
 		const { answered } = await pollDevices(fakeManager([coordinator, member]), new DeviceStateStore())
 		expect(answered).toBe(false)
